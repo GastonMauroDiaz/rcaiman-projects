@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="assets/branding/rcaiman-icon/7x/icon@7x.png" width="160" alt="rcaiman suite logo">
-</p>
-
-# rcaiman-projects
+# rcaiman-projects <img src="assets/branding/rcaiman-icon/7x/icon@7x.png" align="right" width="120" height="120" alt="rcaiman suite logo" />
 
 **The graphical workbench of the rcaiman suite.**
 
