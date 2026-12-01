@@ -18,7 +18,9 @@
 
 class QComboBox;
 class QGraphicsItem;
+class QGraphicsPathItem;
 class QGraphicsScene;
+class QGraphicsTextItem;
 class QGraphicsView;
 class QLabel;
 class QPushButton;
@@ -32,6 +34,7 @@ public:
     explicit CollectionGraphDialog(
         const QString &projectRootPath,
         QWidget *parent = nullptr);
+    ~CollectionGraphDialog() override;
 
 public slots:
     void refreshGraph();
@@ -56,6 +59,17 @@ private:
         QRectF rect;
         bool issue = false;
         bool unresolved = false;
+        QGraphicsPathItem *body = nullptr;
+        QGraphicsTextItem *text = nullptr;
+    };
+
+    enum class RelationKind { ImageFrame, PreviousLevel, BuiltFrom };
+
+    struct Relation {
+        int source;
+        int target;
+        RelationKind kind;
+        QVector<QGraphicsItem*> items;
     };
 
     void addCollectionNode(const Collection &collection);
@@ -65,13 +79,13 @@ private:
     int roleColumn(const QString &collectionClass) const;
     qreal xForRoleColumn(int roleColumn) const;
     void layoutNodes();
-    void drawStructuralEdges();
-    void refreshBuildEdges();
+    void buildRelations();
+    void drawRelations();
+    void updateRelationFocus();
     void drawNodes();
     void drawLegend();
     QVector<QGraphicsItem*> drawRelationArrow(
-        const QRectF &sourceRect,
-        const QRectF &targetRect,
+        const QVector<QPointF> &points,
         const QColor &color,
         Qt::PenStyle style,
         qreal width,
@@ -86,7 +100,7 @@ private:
     QVector<NodeInfo> m_nodes;
     QHash<QString, int> m_nodeIndexes;
     CollectionContractAnalysis m_analysis;
-    QVector<QGraphicsItem*> m_buildEdgeItems;
+    QVector<Relation> m_relations;
     int m_maxPreprocessingLevel = 0;
     QGraphicsScene *m_scene = nullptr;
     QGraphicsView *m_view = nullptr;

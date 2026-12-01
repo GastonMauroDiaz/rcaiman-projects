@@ -21,10 +21,12 @@
 #include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineF>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPalette>
 #include <QPen>
 #include <QPushButton>
 #include <QScrollBar>
@@ -35,6 +37,8 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -47,6 +51,134 @@ constexpr qreal BranchGapRows = 1.0;
 constexpr qreal LeftMargin = 36.0;
 constexpr qreal TopMargin = 116.0;
 constexpr qreal Pi = 3.14159265358979323846;
+
+qreal overlap(qreal a, qreal b, qreal c, qreal d)
+{
+    return qMax<qreal>(0, qMin(qMax(a, b), qMax(c, d))
+                             - qMax(qMin(a, b), qMin(c, d)));
+}
+
+QVector<QPointF> relationRoute(const QVector<QRectF> &nodes, int source,
+                               int target, const QVector<QLineF> &occupied)
+{
+    const QRectF a = nodes.at(source);
+    const QRectF b = nodes.at(target);
+    if (a.center() == b.center())
+        return {};
+    const bool vertical = a.center().x() == b.center().x();
+    const auto point = [vertical](qreal along, qreal across) {
+        return vertical ? QPointF(across, along) : QPointF(along, across);
+    };
+    const bool forward = vertical ? b.center().y() > a.center().y()
+                                  : b.center().x() > a.center().x();
+    const qreal direction = forward ? 1 : -1;
+    const qreal start = vertical ? (forward ? a.bottom() : a.top())
+                                 : (forward ? a.right() : a.left());
+    const qreal end = vertical ? (forward ? b.top() : b.bottom())
+                               : (forward ? b.left() : b.right());
+    const qreal from = vertical ? a.center().x() : a.center().y();
+    const qreal to = vertical ? b.center().x() : b.center().y();
+    const qreal distance = std::abs(end - start);
+
+    QVector<QPointF> best;
+    qreal bestCost = std::numeric_limits<qreal>::infinity();
+    const auto consider = [&](std::initializer_list<QPointF> candidate) {
+        QVector<QPointF> points;
+        qreal cost = 0;
+        for (const QPointF &p : candidate) {
+            if (points.isEmpty()) {
+                points.append(p);
+                continue;
+            }
+            const QPointF q = points.last();
+            if (p == q)
+                continue;
+            points.append(p);
+            const bool horizontal = p.y() == q.y();
+            for (int i = 0; i < nodes.size(); ++i) {
+                if (i == source || i == target)
+                    continue;
+                const QRectF r = nodes.at(i).adjusted(-3, -3, 3, 3);
+                const bool hits = horizontal
+                    ? p.y() > r.top() && p.y() < r.bottom()
+                          && overlap(p.x(), q.x(), r.left(), r.right()) > 0
+                    : p.x() > r.left() && p.x() < r.right()
+                          && overlap(p.y(), q.y(), r.top(), r.bottom()) > 0;
+                if (hits)
+                    cost += 10000;
+            }
+            for (const QLineF &line : occupied) {
+                if (horizontal != (line.y1() == line.y2()))
+                    continue;
+                const qreal gap = horizontal ? std::abs(line.y1() - p.y())
+                                             : std::abs(line.x1() - p.x());
+                if (gap >= 6)
+                    continue;
+                const qreal shared = horizontal
+                    ? overlap(p.x(), q.x(), line.x1(), line.x2())
+                    : overlap(p.y(), q.y(), line.y1(), line.y2());
+                if (shared > 0)
+                    cost += 100 + shared;
+            }
+            if (cost >= bestCost)
+                return false;
+        }
+        best = std::move(points);
+        bestCost = cost;
+        return cost == 0;
+    };
+
+    // Try the original elbows first. Only crowded routes need displaced ports
+    // or a longer run through the space between rows/columns.
+    constexpr qreal ports[] = {0, -8, 8, -16, 16};
+    QVector<qreal> elbows = {distance / 2};
+    for (qreal offset : {-8., 8., -16., 16.})
+        elbows.append(qBound<qreal>(9, distance / 2 + offset, distance - 9));
+    for (const QRectF &rect : nodes) {
+        const qreal gutter = vertical ? rect.top() - (RowSpacing - NodeHeight) / 2
+                                      : rect.left() - (LevelSpacing - NodeWidth) / 2;
+        const qreal along = (gutter - start) * direction;
+        if (along > 9 && along < distance - 9 && !elbows.contains(along))
+            elbows.append(along);
+    }
+    for (qreal aOffset : ports) {
+        for (qreal bOffset : ports) {
+            for (qreal elbow : elbows) {
+                const qreal turn = start + direction * elbow;
+                if (consider({point(start, from + aOffset), point(turn, from + aOffset),
+                              point(turn, to + bOffset), point(end, to + bOffset)}))
+                    return best;
+            }
+        }
+    }
+
+    const qreal lane = vertical ? NodeWidth / 2 + 12 : RowSpacing / 2;
+    for (qreal aOffset : ports) {
+        for (qreal bOffset : ports) {
+            for (qreal rail : {from - lane, from + lane, to - lane, to + lane}) {
+                for (qreal inset : {10., 18.}) {
+                    if (2 * inset >= distance)
+                        continue;
+                    const qreal leave = start + direction * inset;
+                    const qreal enter = end - direction * inset;
+                    if (consider({point(start, from + aOffset), point(leave, from + aOffset),
+                                  point(leave, rail), point(enter, rail),
+                                  point(enter, to + bOffset), point(end, to + bOffset)}))
+                        return best;
+                }
+            }
+        }
+    }
+    return best;
+}
+
+QColor mutedColor(const QColor &color, const QColor &background)
+{
+    constexpr qreal strength = 0.45;
+    return QColor::fromRgbF(background.redF() + (color.redF() - background.redF()) * strength,
+                            background.greenF() + (color.greenF() - background.greenF()) * strength,
+                            background.blueF() + (color.blueF() - background.blueF()) * strength);
+}
 
 QGraphicsPolygonItem *addArrowHead(QGraphicsScene *scene,
                                    const QPointF &tip,
@@ -157,12 +289,20 @@ CollectionGraphDialog::CollectionGraphDialog(
             this, &CollectionGraphDialog::checkCollectionsRequested);
     connect(m_buildModeCombo,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int) { refreshBuildEdges(); });
+            this, [this](int) { updateRelationFocus(); });
     connect(m_scene, &QGraphicsScene::selectionChanged,
-            this, &CollectionGraphDialog::refreshBuildEdges);
+            this, &CollectionGraphDialog::updateRelationFocus);
     layout->addWidget(buttons);
 
     refreshGraph();
+}
+
+CollectionGraphDialog::~CollectionGraphDialog()
+{
+    // Scene teardown can change selection after the controls and graph data
+    // have been destroyed. Stop focus callbacks before QObject deletes children.
+    disconnect(m_scene, &QGraphicsScene::selectionChanged,
+               this, &CollectionGraphDialog::updateRelationFocus);
 }
 
 void CollectionGraphDialog::refreshGraph()
@@ -192,8 +332,11 @@ void CollectionGraphDialog::refreshGraph()
         m_projectRootPath, m_collections);
     m_nodes.clear();
     m_nodeIndexes.clear();
-    m_buildEdgeItems.clear();
-    m_scene->clear();
+    m_relations.clear();
+    {
+        const QSignalBlocker blocker(m_scene);
+        m_scene->clear();
+    }
     m_maxPreprocessingLevel = 0;
 
     for (const Collection &collection : std::as_const(m_collections)) {
@@ -209,7 +352,8 @@ void CollectionGraphDialog::refreshGraph()
     }
 
     layoutNodes();
-    drawStructuralEdges();
+    buildRelations();
+    drawRelations();
     drawNodes();
     drawLegend();
     if (!selectedNodeIds.isEmpty()) {
@@ -219,7 +363,7 @@ void CollectionGraphDialog::refreshGraph()
                 item->setSelected(true);
         }
     }
-    refreshBuildEdges();
+    updateRelationFocus();
 
     const bool hasPreprocessed = std::any_of(
         m_collections.cbegin(), m_collections.cend(),
@@ -471,13 +615,12 @@ void CollectionGraphDialog::layoutNodes()
     }
 }
 
-void CollectionGraphDialog::drawStructuralEdges()
+void CollectionGraphDialog::buildRelations()
 {
     for (const Collection &collection : std::as_const(m_collections)) {
         const QString collectionId = nodeIdForCollection(collection);
         if (!m_nodeIndexes.contains(collectionId))
             continue;
-        const NodeInfo &node = m_nodes.at(m_nodeIndexes.value(collectionId));
         const CollectionGraphPlacement placement =
             m_analysis.placements.value(collectionId);
 
@@ -500,10 +643,9 @@ void CollectionGraphDialog::drawStructuralEdges()
                         != previousPlacement.preprocessingLevel + 1) {
                     continue;
                 }
-                drawRelationArrow(
-                    node.rect,
-                    previousNode.rect,
-                    QColor("#00aa00"), Qt::SolidLine, 2.2, 0.2);
+                m_relations.append({m_nodeIndexes.value(collectionId),
+                                    m_nodeIndexes.value(previousId),
+                                    RelationKind::PreviousLevel, {}});
             }
         }
         if (roleColumn(collection.collectionClass) >= 1
@@ -519,39 +661,12 @@ void CollectionGraphDialog::drawStructuralEdges()
                     != "preprocessed_image_collection") {
                     continue;
                 }
-                drawRelationArrow(
-                    node.rect,
-                    frameNode.rect,
-                    QColor("#000000"), Qt::SolidLine, 1.8, 0.1);
+                m_relations.append({m_nodeIndexes.value(collectionId),
+                                    m_nodeIndexes.value(frameId),
+                                    RelationKind::ImageFrame, {}});
             }
         }
     }
-}
-
-void CollectionGraphDialog::refreshBuildEdges()
-{
-    for (QGraphicsItem *item : std::as_const(m_buildEdgeItems)) {
-        if (item && item->scene() == m_scene)
-            m_scene->removeItem(item);
-        delete item;
-    }
-    m_buildEdgeItems.clear();
-
-    const BuildRelationMode mode = buildRelationMode();
-    if (mode == BuildRelationMode::Hidden)
-        return;
-
-    QSet<QString> selectedIds;
-    if (mode == BuildRelationMode::Selected) {
-        for (QGraphicsItem *item : m_scene->selectedItems()) {
-            const QString id = item->data(0).toString();
-            if (!id.isEmpty())
-                selectedIds.insert(id);
-        }
-        if (selectedIds.isEmpty())
-            return;
-    }
-
     for (const Collection &collection : std::as_const(m_collections)) {
         const QString resultId = nodeIdForCollection(collection);
         if (!m_nodeIndexes.contains(resultId)
@@ -569,27 +684,84 @@ void CollectionGraphDialog::refreshBuildEdges()
                 continue;
             }
             drawnSources.insert(sourceId);
-            if (mode == BuildRelationMode::Selected
-                && !selectedIds.contains(resultId)
-                && !selectedIds.contains(sourceId)) {
-                continue;
-            }
+            m_relations.append({m_nodeIndexes.value(resultId),
+                                m_nodeIndexes.value(sourceId),
+                                RelationKind::BuiltFrom, {}});
+        }
+    }
+}
 
-            const QVector<QGraphicsItem*> items = drawRelationArrow(
-                m_nodes.at(m_nodeIndexes.value(resultId)).rect,
-                m_nodes.at(m_nodeIndexes.value(sourceId)).rect,
-                QColor("#ff5500"), Qt::DashLine, 1.8, 0.7);
-            m_buildEdgeItems.append(items);
+void CollectionGraphDialog::drawRelations()
+{
+    QVector<QRectF> rects;
+    rects.reserve(m_nodes.size());
+    for (const NodeInfo &node : std::as_const(m_nodes))
+        rects.append(node.rect);
+
+    QVector<QLineF> occupied;
+    for (Relation &relation : m_relations) {
+        const auto points = relationRoute(rects, relation.source, relation.target, occupied);
+        for (int i = 1; i < points.size(); ++i)
+            occupied.append(QLineF(points.at(i - 1), points.at(i)));
+
+        switch (relation.kind) {
+        case RelationKind::ImageFrame:
+            relation.items = drawRelationArrow(points, QColor("#000000"), Qt::SolidLine, 1.8, 0.1);
+            break;
+        case RelationKind::PreviousLevel:
+            relation.items = drawRelationArrow(points, QColor("#00aa00"), Qt::SolidLine, 2.2, 0.2);
+            break;
+        case RelationKind::BuiltFrom:
+            relation.items = drawRelationArrow(points, QColor("#ff5500"), Qt::DashLine, 1.8, 0.7);
+            break;
+        }
+    }
+}
+
+void CollectionGraphDialog::updateRelationFocus()
+{
+    QSet<int> selected;
+    for (QGraphicsItem *item : m_scene->selectedItems()) {
+        const int index = m_nodeIndexes.value(item->data(0).toString(), -1);
+        if (index >= 0)
+            selected.insert(index);
+    }
+
+    QSet<int> emphasized = selected;
+    const BuildRelationMode mode = buildRelationMode();
+    for (const Relation &relation : std::as_const(m_relations)) {
+        const bool incident = selected.contains(relation.source) || selected.contains(relation.target);
+        const bool visible = relation.kind != RelationKind::BuiltFrom
+            || mode == BuildRelationMode::All
+            || (mode == BuildRelationMode::Selected && incident);
+        if (visible && incident) {
+            emphasized.insert(relation.source);
+            emphasized.insert(relation.target);
+        }
+        for (QGraphicsItem *item : relation.items) {
+            item->setVisible(visible);
+            item->setOpacity(selected.isEmpty() || incident ? 1.0 : 0.28);
         }
     }
 
-    m_scene->setSceneRect(
-        m_scene->itemsBoundingRect().adjusted(-40, -30, 80, 60));
+    const QColor background = m_view->palette().color(QPalette::Base);
+    for (int i = 0; i < m_nodes.size(); ++i) {
+        const NodeInfo &node = m_nodes.at(i);
+        const bool full = selected.isEmpty() || emphasized.contains(i);
+        const QColor fill = CollectionAppearance::surfaceColor(node.collectionClass);
+        const QColor border = node.issue ? QColor("#b3261e") : QColor("#6b7280");
+        QPen pen = node.body->pen();
+        pen.setColor(full ? border : mutedColor(border, background));
+        node.body->setPen(pen);
+        // Keep fills opaque so edges still cannot show through a muted box.
+        node.body->setBrush(full ? fill : mutedColor(fill, background));
+        node.text->setOpacity(full ? 1.0 : 0.78);
+    }
 }
 
 void CollectionGraphDialog::drawNodes()
 {
-    for (const NodeInfo &node : std::as_const(m_nodes)) {
+    for (NodeInfo &node : m_nodes) {
         QPainterPath path;
         path.addRoundedRect(node.rect, 8, 8);
         auto *rect = m_scene->addPath(
@@ -601,6 +773,7 @@ void CollectionGraphDialog::drawNodes()
         rect->setFlag(QGraphicsItem::ItemIsSelectable, true);
         rect->setData(0, node.id);
         rect->setToolTip(node.label);
+        node.body = rect;
 
         auto *text = m_scene->addText(QString());
         text->setAcceptedMouseButtons(Qt::NoButton);
@@ -620,6 +793,7 @@ void CollectionGraphDialog::drawNodes()
         text->setPos(node.rect.left() + 9, node.rect.top() + 7);
         text->setZValue(3);
         text->setToolTip(node.label);
+        node.text = text;
     }
 }
 
@@ -667,8 +841,7 @@ void CollectionGraphDialog::drawLegend()
     auto addLegend = [&](qreal x, const QString &text,
                          const QColor &color, Qt::PenStyle style) {
         const QVector<QGraphicsItem*> items = drawRelationArrow(
-            QRectF(x, legendY - 14, 1, 28),
-            QRectF(x + 64, legendY - 14, 1, 28),
+            {QPointF(x + 1, legendY), QPointF(x + 64, legendY)},
             color, style, 2.0, 4.0);
         Q_UNUSED(items);
         auto *label = m_scene->addText(text);
@@ -694,56 +867,26 @@ void CollectionGraphDialog::drawLegend()
 }
 
 QVector<QGraphicsItem*> CollectionGraphDialog::drawRelationArrow(
-    const QRectF &sourceRect,
-    const QRectF &targetRect,
+    const QVector<QPointF> &points,
     const QColor &color,
     Qt::PenStyle style,
     qreal width,
     qreal zValue)
 {
     QVector<QGraphicsItem*> items;
-    const QPointF sourceCenter = sourceRect.center();
-    const QPointF targetCenter = targetRect.center();
-    if (QLineF(sourceCenter, targetCenter).length() < 1.0)
+    if (points.size() < 2)
         return items;
 
-    QPointF source;
-    QPointF target;
-    qreal arrowAngle = 0.0;
-    QPainterPath path;
-
-    if (std::abs(sourceCenter.x() - targetCenter.x()) < 4.0) {
-        const bool targetBelow = targetCenter.y() > sourceCenter.y();
-        source = targetBelow
-            ? QPointF(sourceCenter.x(), sourceRect.bottom())
-            : QPointF(sourceCenter.x(), sourceRect.top());
-        target = targetBelow
-            ? QPointF(targetCenter.x(), targetRect.top())
-            : QPointF(targetCenter.x(), targetRect.bottom());
-        arrowAngle = targetBelow ? Pi / 2.0 : -Pi / 2.0;
-        path.moveTo(source);
-        path.lineTo(target);
-    } else {
-        const bool targetRight = targetCenter.x() > sourceCenter.x();
-        source = targetRight
-            ? QPointF(sourceRect.right(), sourceCenter.y())
-            : QPointF(sourceRect.left(), sourceCenter.y());
-        target = targetRight
-            ? QPointF(targetRect.left(), targetCenter.y())
-            : QPointF(targetRect.right(), targetCenter.y());
-        const qreal middleX = (source.x() + target.x()) / 2.0;
-        path.moveTo(source);
-        path.lineTo(QPointF(middleX, source.y()));
-        path.lineTo(QPointF(middleX, target.y()));
-        path.lineTo(target);
-        arrowAngle = targetRight ? 0.0 : Pi;
-    }
-
+    QPainterPath path(points.first());
+    for (int i = 1; i < points.size(); ++i)
+        path.lineTo(points.at(i));
+    const QPointF delta = points.last() - points.at(points.size() - 2);
+    const qreal arrowAngle = std::atan2(delta.y(), delta.x());
     auto *line = m_scene->addPath(path, QPen(color, width, style));
     line->setZValue(zValue);
     items.append(line);
     items.append(addArrowHead(
-        m_scene, target, arrowAngle, color, zValue + 0.1));
+        m_scene, points.last(), arrowAngle, color, zValue + 0.1));
     return items;
 }
 

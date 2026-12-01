@@ -55,6 +55,8 @@ qt_add_executable(rcaiman_projects
     mainwindow.h
     mainwindow.ui
     imageviewer.h imageviewer.cpp
+    viewersplitter.h viewersplitter.cpp
+    measurementradiuscontrol.h measurementradiuscontrol.cpp
     imagelayer.h imagelayer.cpp
     layer.h layer.cpp
     layerstyle.h
@@ -74,6 +76,8 @@ qt_add_executable(rcaiman_projects
     previewdock.h previewdock.cpp
     project.h project.cpp
     projectfilesystemmodel.h projectfilesystemmodel.cpp
+    projectfileopenpolicy.h projectfileopenpolicy.cpp
+    projectfiledeletion.h projectfiledeletion.cpp
     projectcleandialog.h projectcleandialog.cpp
     projectcleanupdialog.h projectcleanupdialog.cpp
     newprojectdialog.h newprojectdialog.cpp
@@ -101,6 +105,7 @@ qt_add_executable(rcaiman_projects
     legacyjpegimporter.h legacyjpegimporter.cpp
     hspimportdialog.h hspimportdialog.cpp
     hspprojectimporter.h hspprojectimporter.cpp
+    hspcameraconfig.h hspcameraconfig.cpp
     exampleprojectsdialog.h exampleprojectsdialog.cpp
     shortcuttext.h shortcuttext.cpp
     thirdpartylicensesdialog.h thirdpartylicensesdialog.cpp
@@ -161,13 +166,18 @@ add_custom_command(TARGET rcaiman_projects POST_BUILD
         "${EXIFTOOL_BUNDLE_SOURCE_DIR}"
         "${EXIFTOOL_RUNTIME_DIR}"
 )
-add_custom_command(TARGET rcaiman_projects POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E rm -rf
-        "$<TARGET_FILE_DIR:rcaiman_projects>/examples"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/examples"
-        "$<TARGET_FILE_DIR:rcaiman_projects>/examples"
+# Examples are editable assets, not linker inputs. Mirror them on every build,
+# including builds where the executable is already up to date.
+add_custom_target(rcaiman_sync_examples
+    COMMAND ${CMAKE_COMMAND}
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/assets/examples"
+        "-DDESTINATION=$<TARGET_FILE_DIR:rcaiman_projects>/examples"
+        "-DBUILD_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/SyncExamples.cmake"
+    COMMENT "Synchronizing bundled example projects"
+    VERBATIM
 )
+add_dependencies(rcaiman_projects rcaiman_sync_examples)
 
 if(WIN32)
     set(MSYS2_RUNTIME_DIR "C:/msys64/mingw64/bin")
@@ -200,6 +210,48 @@ if(WIN32)
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME examples_sync_tests
+        COMMAND ${CMAKE_COMMAND}
+            "-DSYNC_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/cmake/SyncExamples.cmake"
+            "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/examples-sync-tests"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/examples_sync_tests.cmake"
+    )
+    add_executable(hspcameraconfig_tests
+        tests/hspcameraconfig_tests.cpp
+        hspcameraconfig.h hspcameraconfig.cpp
+        templates.qrc
+    )
+    target_include_directories(hspcameraconfig_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(hspcameraconfig_tests PRIVATE
+        HSP_CONFIG_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/hsp_configs"
+    )
+    target_link_libraries(hspcameraconfig_tests PRIVATE Qt::Core)
+    add_test(NAME hspcameraconfig_tests COMMAND hspcameraconfig_tests)
+    find_program(HSP_TEMPLATE_RSCRIPT NAMES Rscript Rscript.exe
+        HINTS "C:/Program Files/R/R-4.5.1/bin")
+    if(HSP_TEMPLATE_RSCRIPT)
+        add_test(NAME hspcameraconfig_r_template_tests
+            COMMAND "${HSP_TEMPLATE_RSCRIPT}" --vanilla
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/hspcameraconfig_template_tests.R"
+                "$<TARGET_FILE:hspcameraconfig_tests>"
+        )
+    endif()
+    add_executable(projectfileopenpolicy_tests
+        tests/projectfileopenpolicy_tests.cpp
+        projectfileopenpolicy.h projectfileopenpolicy.cpp
+    )
+    target_include_directories(projectfileopenpolicy_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(projectfileopenpolicy_tests PRIVATE Qt::Core)
+    add_test(NAME projectfileopenpolicy_tests COMMAND projectfileopenpolicy_tests)
+
+    add_executable(projectfiledeletion_tests
+        tests/projectfiledeletion_tests.cpp
+        projectfiledeletion.h projectfiledeletion.cpp
+    )
+    target_include_directories(projectfiledeletion_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(projectfiledeletion_tests PRIVATE Qt::Core)
+    add_test(NAME projectfiledeletion_tests COMMAND projectfiledeletion_tests)
+
     add_executable(thirdpartylicenses_tests
         tests/thirdpartylicenses_tests.cpp
         thirdpartylicensesdialog.h thirdpartylicensesdialog.cpp
@@ -215,7 +267,11 @@ if(BUILD_TESTING)
 
     add_executable(imageviewer_measurement_tests
         tests/imageviewer_measurement_tests.cpp
+        pointattributetablemodel.h pointattributetablemodel.cpp
+        pointattributetablewindow.h pointattributetablewindow.cpp
+        measurementradiuscontrol.h measurementradiuscontrol.cpp
         imageviewer.h imageviewer.cpp
+        viewersplitter.h viewersplitter.cpp
         imagelayer.h imagelayer.cpp
         layer.h layer.cpp
         layermanager.h layermanager.cpp
@@ -247,6 +303,10 @@ if(BUILD_TESTING)
 
     add_executable(metadataregistry_tests
         metadataregistry_tests.cpp
+        collectiongraph_tests.cpp
+        collectiongraphdialog.h collectiongraphdialog.cpp
+        collectionappearance.h collectionappearance.cpp
+        tests/metadataregistry_fixtures.qrc
         metadataregistry.h metadataregistry.cpp
         collectionvalidation.h collectionvalidation.cpp
         collectioncontract.h collectioncontract.cpp
@@ -274,6 +334,11 @@ if(BUILD_TESTING)
             "$<TARGET_FILE_DIR:metadataregistry_tests>/tools/exiftool"
     )
     add_test(NAME metadataregistry_tests COMMAND metadataregistry_tests)
+    add_test(NAME collectiongraph_tests COMMAND metadataregistry_tests --collection-graph)
+    set_tests_properties(collectiongraph_tests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30
+    )
 
     add_executable(pointcollection_tests
         pointcollection_tests.cpp
@@ -331,10 +396,15 @@ if(BUILD_TESTING)
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin;PATH=path_list_prepend:C:/msys64/mingw64/bin"
         )
-        set_tests_properties(${POINT_TESTS} PROPERTIES
+        set_tests_properties(${POINT_TESTS} projectfileopenpolicy_tests projectfiledeletion_tests hspcameraconfig_tests PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin"
         )
+        if(HSP_TEMPLATE_RSCRIPT)
+            set_tests_properties(hspcameraconfig_r_template_tests PROPERTIES
+                ENVIRONMENT_MODIFICATION
+                    "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin")
+        endif()
     endif()
 endif()
 

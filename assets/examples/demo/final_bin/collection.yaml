@@ -1,0 +1,5 @@
+schema_version: 2
+class: segmentation_collection
+alias: "to reproject and export if it is need"
+image_frame: "img_l0"
+built_from: ["transmitance"]

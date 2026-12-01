@@ -39,9 +39,9 @@ enum class RasterRenderMode {
 };
 
 enum class StretchMode {
-    None,
-    Linear,
-    Gamma
+    // Session files store these numeric values; 0 was the old None mode.
+    Linear = 1,
+    Gamma = 2
 };
 
 enum class PointSymbol {

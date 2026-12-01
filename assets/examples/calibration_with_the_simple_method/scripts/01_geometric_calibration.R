@@ -58,10 +58,16 @@ if (length(csvs) < length(img_files)) {
 
 calibration_points_coord <- lapply(csvs, read_points)
 
-calibration <- calibrate_geometry(calibration_points_coord)
+calibration <- calibrate_geometry(calibration_points_coord,
+                                  degree = 3,
+                                  normalization_angle = 90)
 
 projection_coef <-
-  fix_projection_coef(calibration$projection_coef %>% signif(5))
+  fix_projection_coef(
+    calibration$projection_coef %>% signif(5),
+    normalization_angle = calibration$normalization_angle,
+    max_off_axis_angle = calibration$normalization_angle
+  )
 
 
 # Create registry ---------------------------------------------------------
@@ -85,7 +91,7 @@ if (!file.exists(registry_draft)) {
 }
 source(registry_draft)
 
-my_entry <- add_embedded_metadata_sig(
+my_entry <- add_signature(
   my_entry,
   id = "raw",
   dim = c(3040, 2014),
@@ -99,7 +105,7 @@ my_entry <- add_embedded_metadata_sig(
 # image such as the push pins.
 my_entry <- add_band_spec(
   my_entry,
-  embedded_metadata_sig = "raw",
+  signature = "raw",
   id = "bayer", cfa_pattern =  matrix(c("Red", "Green1",
                                         "Green2", "Blue"), byrow = TRUE, ncol = 2),
   spectral_mapping = list(Red = "Red", Green = "Green1", Blue = "Blue")
@@ -108,10 +114,10 @@ my_entry <- add_band_spec(
 my_entry <- add_geometry_spec(
   my_entry,
   band_spec = "bayer",
-  embedded_metadata_sig = "raw",
+  signature = "raw",
   id = "simple_method",
   model = "radial_projection",
-  parameters = calibration$projection_coef,
+  parameters = projection_coef,
   center_of_vision = calibration$center_of_vision %>% round(),
   normalization_radius = calibration$normalization_radius,
   normalization_angle = calibration$normalization_angle,
@@ -173,15 +179,15 @@ legend(
 .set_symbol("0506", 3)
 .set_symbol("0507", 4)
 
-points(calibration$ds$off_axis * pi/180,
+points(calibration$ds$off_axis,
        calibration$ds$radius,
        pch = .pch,
        col = .col)
 
-theta <- seq(0, pi/2, pi/180)
+off_axis <- seq(0, calibration$normalization_angle * pi/180, pi/180)
 lines(
-  theta,
-  calc_relative_radius(theta, projection_coef, units = "radian") * calibration$normalization_radius
+  off_axis,
+  calc_relative_radius(off_axis, projection_coef, units = "radian") * calibration$normalization_radius
 )
 
 dev.off()

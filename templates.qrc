@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/templates">
         <file alias="README.md">templates/README.md</file>
+        <file alias="hsp_registry_entry.R.in">templates/hsp_registry_entry.R.in</file>
     </qresource>
 </RCC>

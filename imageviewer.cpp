@@ -20,6 +20,7 @@
 // Part of the rcaiman suite.
 
 #include "imageviewer.h"
+#include "viewersplitter.h"
 #include "imagelayer.h"
 #include "layermanager.h"
 #include "layer.h"
@@ -56,7 +57,7 @@
 #include <QPushButton>
 #include <QRubberBand>
 #include <QScrollBar>
-#include <QSplitter>
+#include <QScopedValueRollback>
 #include <QStyle>
 #include <QToolButton>
 #include <QToolTip>
@@ -68,6 +69,36 @@
 #include <limits>
 
 namespace {
+MeasurementCircle circleThroughVertices(const std::array<QPointF, 3> &vertices)
+{
+    MeasurementCircle circle;
+    const QPointF a = vertices[0];
+    QPointF u = vertices[1] - a;
+    QPointF v = vertices[2] - a;
+    const double scale = qMax(qMax(std::abs(u.x()), std::abs(u.y())),
+                              qMax(std::abs(v.x()), std::abs(v.y())));
+    if (!std::isfinite(scale) || scale == 0)
+        return circle;
+    // Translate and scale first to avoid squaring large absolute coordinates.
+    u /= scale;
+    v /= scale;
+    const double cross = u.x() * v.y() - u.y() * v.x();
+    const double u2 = QPointF::dotProduct(u, u);
+    const double v2 = QPointF::dotProduct(v, v);
+    const double longest2 = qMax(qMax(u2, v2), QPointF::dotProduct(u - v, u - v));
+    if (std::abs(cross) <= 64 * std::numeric_limits<double>::epsilon() * longest2)
+        return circle;
+    const QPointF offset((u2 * v.y() - v2 * u.y()) / (2 * cross),
+                         (u.x() * v2 - v.x() * u2) / (2 * cross));
+    circle.center = a + offset * scale;
+    circle.radius = std::hypot(offset.x(), offset.y()) * scale;
+    circle.valid = std::isfinite(circle.center.x()) && std::isfinite(circle.center.y())
+        && std::isfinite(circle.radius) && circle.radius > 0;
+    // Altitude / longest side below 1:1000 indicates strong geometric sensitivity.
+    circle.unstable = circle.valid && std::abs(cross) / longest2 < 1e-3;
+    return circle;
+}
+
 void drawMeasurementLock(QPainter *painter, const QRectF &rect, bool locked)
 {
     painter->save();
@@ -363,7 +394,60 @@ void ImageViewer::setPrimarySourcePath(const QString &path)
 
 QPointF ImageViewer::viewCenter() const
 {
-    return mapToScene(viewport()->rect().center());
+    return mapToScene(visibleViewportRect().center());
+}
+
+QRect ImageViewer::visibleViewportRect() const
+{
+    if (m_swipeCanvas) {
+        const QRect exposed = viewport()->geometry().intersected(m_swipeClip);
+        if (!exposed.isEmpty())
+            return exposed.translated(-viewport()->pos());
+    }
+    return viewport()->rect();
+}
+
+void ImageViewer::setSwipeCanvas(bool enabled)
+{
+    const QScopedValueRollback<bool> guard(m_syncingScroll, true);
+    m_swipeCanvas = enabled;
+    setResizeAnchor(enabled ? NoAnchor : AnchorViewCenter);
+    setHorizontalScrollBarPolicy(enabled ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    setVerticalScrollBarPolicy(enabled ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+
+    if (enabled) {
+        // Keep scrolling available even if the image fits inside the canvas.
+        const QRectF bounds = m_scene->sceneRect();
+        const QRectF visible = mapToScene(viewport()->rect()).boundingRect();
+        const qreal xMargin = 2 * qMax(bounds.width(), visible.width());
+        const qreal yMargin = 2 * qMax(bounds.height(), visible.height());
+        setSceneRect(bounds.united(visible).adjusted(-xMargin, -yMargin, xMargin, yMargin));
+    } else {
+        setSceneRect(QRectF());
+    }
+}
+
+void ImageViewer::setSwipeClip(const QRect &clip)
+{
+    m_swipeClip = clip;
+    updateActivePanelIndicatorGeometry();
+}
+
+void ImageViewer::placeScenePoint(const QPointF &scenePoint, const QPoint &viewportPoint)
+{
+    const QScopedValueRollback<bool> guard(m_syncingScroll, true);
+    if (m_swipeCanvas) {
+        // Zooming out can make the previous scroll bounds fit in the viewport.
+        const QRectF visible = mapToScene(viewport()->rect()).boundingRect();
+        const QRectF target = visible.translated(scenePoint - mapToScene(viewportPoint));
+        const QRectF required = target.adjusted(-visible.width(), -visible.height(),
+                                                visible.width(), visible.height());
+        if (!sceneRect().contains(required))
+            setSceneRect(sceneRect().united(required));
+    }
+    const QPoint offset = mapFromScene(scenePoint) - viewportPoint;
+    horizontalScrollBar()->setValue(horizontalScrollBar()->value() + offset.x());
+    verticalScrollBar()->setValue(verticalScrollBar()->value() + offset.y());
 }
 
 void ImageViewer::restoreView(const QTransform &viewTransform,
@@ -388,7 +472,10 @@ void ImageViewer::setZoomPercent(double percent)
     m_autoFitImage = false;
     const double scaleFactor = percent / 100.0;
     setTransform(QTransform::fromScale(scaleFactor, scaleFactor));
-    centerOn(center);
+    if (m_swipeCanvas)
+        placeScenePoint(center, visibleViewportRect().center());
+    else
+        centerOn(center);
     emitZoomPercentChanged();
     syncTransformToSiblings();
 }
@@ -461,10 +548,17 @@ void ImageViewer::setActivePanelIndicator(bool active)
     if (!m_activePanelIndicatorOverlay)
         return;
 
-    m_activePanelIndicatorOverlay->setGeometry(viewport()->geometry());
+    updateActivePanelIndicatorGeometry();
     m_activePanelIndicatorOverlay->setVisible(active);
     if (active)
         m_activePanelIndicatorOverlay->raise();
+}
+
+void ImageViewer::updateActivePanelIndicatorGeometry()
+{
+    if (m_activePanelIndicatorOverlay)
+        m_activePanelIndicatorOverlay->setGeometry(
+            visibleViewportRect().translated(viewport()->pos()));
 }
 
 bool ImageViewer::panModeEnabled() const
@@ -498,7 +592,7 @@ void ImageViewer::setMeasureDistanceEnabled(bool enabled)
 
     m_measureDistanceEnabled = enabled;
     if (enabled)
-        initializeMeasurement(viewport()->rect().center());
+        initializeMeasurement(visibleViewportRect().center());
     else
         clearMeasurement();
     updateDragMode();
@@ -625,34 +719,46 @@ bool ImageViewer::setMeasurementSideLength(int side, double length)
 
 MeasurementCircle ImageViewer::measurementCircumcircle() const
 {
-    MeasurementCircle circle;
-    if (!m_measurementVisible)
-        return circle;
-    const QPointF a = measurementVertex(0);
-    QPointF u = measurementVertex(1) - a;
-    QPointF v = measurementVertex(2) - a;
-    const double scale = qMax(qMax(std::abs(u.x()), std::abs(u.y())),
-                              qMax(std::abs(v.x()), std::abs(v.y())));
-    if (!std::isfinite(scale) || scale == 0)
-        return circle;
-    // Translate and scale first to avoid squaring large absolute coordinates.
-    u /= scale;
-    v /= scale;
-    const double cross = u.x() * v.y() - u.y() * v.x();
-    const double u2 = QPointF::dotProduct(u, u);
-    const double v2 = QPointF::dotProduct(v, v);
-    const double longest2 = qMax(qMax(u2, v2), QPointF::dotProduct(u - v, u - v));
-    if (std::abs(cross) <= 64 * std::numeric_limits<double>::epsilon() * longest2)
-        return circle;
-    const QPointF offset((u2 * v.y() - v2 * u.y()) / (2 * cross),
-                         (u.x() * v2 - v.x() * u2) / (2 * cross));
-    circle.center = a + offset * scale;
-    circle.radius = std::hypot(offset.x(), offset.y()) * scale;
-    circle.valid = std::isfinite(circle.center.x()) && std::isfinite(circle.center.y())
-        && std::isfinite(circle.radius) && circle.radius > 0;
-    // Altitude / longest side below 1:1000 indicates strong geometric sensitivity.
-    circle.unstable = circle.valid && std::abs(cross) / longest2 < 1e-3;
-    return circle;
+    return m_measurementVisible
+        ? circleThroughVertices({measurementVertex(0), measurementVertex(1), measurementVertex(2)})
+        : MeasurementCircle();
+}
+
+bool ImageViewer::canScaleMeasurement() const
+{
+    return measurementTranslationAllowed() && measurementCircumcircle().valid;
+}
+
+bool ImageViewer::setMeasurementRadius(double radius)
+{
+    if (!measurementTranslationAllowed() || !std::isfinite(radius) || radius <= 0)
+        return false;
+    const MeasurementCircle circle = measurementCircumcircle();
+    if (!circle.valid)
+        return false;
+    const double factor = radius / circle.radius;
+    if (!std::isfinite(factor) || factor <= 0)
+        return false;
+
+    std::array<QPointF, 3> positions;
+    std::array<QPointF, 3> scenePositions;
+    for (int vertex = 0; vertex < 3; ++vertex) {
+        positions[vertex] = circle.center + (measurementVertex(vertex) - circle.center) * factor;
+        scenePositions[vertex] = measurementScenePosition(positions[vertex]);
+        if (!std::isfinite(scenePositions[vertex].x()) || !std::isfinite(scenePositions[vertex].y()))
+            return false;
+    }
+    // Validate before committing: extreme scales can collapse vertices through
+    // floating-point rounding, even when the requested radius is positive.
+    if (!circleThroughVertices(positions).valid)
+        return false;
+    closeMeasurementEditor();
+    m_measureDragging = false;
+    m_measureDragTarget = MeasurementDragTarget::None;
+    m_measurementVertices = scenePositions;
+    viewport()->update();
+    emit measurementChanged();
+    return true;
 }
 
 void ImageViewer::setMeasurementCircleVisible(bool visible)
@@ -1211,14 +1317,15 @@ void ImageViewer::keyReleaseEvent(QKeyEvent *event)
 
 void ImageViewer::resizeEvent(QResizeEvent *event)
 {
+    const QScopedValueRollback<bool> guard(m_syncingScroll, m_swipeCanvas || m_syncingScroll);
     closeMeasurementEditor();
     QGraphicsView::resizeEvent(event);
     if (m_activePanelIndicatorOverlay) {
-        m_activePanelIndicatorOverlay->setGeometry(viewport()->geometry());
+        updateActivePanelIndicatorGeometry();
         m_activePanelIndicatorOverlay->raise();
     }
     updateEmptyStateOverlay();
-    if (m_autoFitImage)
+    if (m_autoFitImage && !m_swipeCanvas)
         fitImageToView();
 }
 
@@ -1374,10 +1481,12 @@ void ImageViewer::wheelEvent(QWheelEvent *event)
 
     m_autoFitImage = false;
 
-    if (event->angleDelta().y() > 0)
-        scale(zoomFactor, zoomFactor);
-    else
-        scale(1.0 / zoomFactor, 1.0 / zoomFactor);
+    const QPoint cursor = event->position().toPoint();
+    const QPointF anchor = m_swipeCanvas ? mapToScene(cursor) : QPointF();
+    const double factor = event->angleDelta().y() > 0 ? zoomFactor : 1.0 / zoomFactor;
+    scale(factor, factor);
+    if (m_swipeCanvas)
+        placeScenePoint(anchor, cursor);
 
     emitZoomPercentChanged();
     syncTransformToSiblings();
@@ -1387,8 +1496,19 @@ void ImageViewer::fitImageToView()
 {
     if (!m_imageLayer || !m_imageLayer->pixmapItem())
         return;
-    resetTransform();
-    fitInView(m_imageLayer->pixmapItem(), Qt::KeepAspectRatio);
+    if (m_swipeCanvas) {
+        const QRect area = visibleViewportRect().adjusted(2, 2, -2, -2);
+        const QRectF image = m_imageLayer->pixmapItem()->sceneBoundingRect();
+        if (area.isEmpty() || image.isEmpty())
+            return;
+        const QScopedValueRollback<bool> guard(m_syncingScroll, true);
+        const qreal scale = qMin(area.width() / image.width(), area.height() / image.height());
+        setTransform(QTransform::fromScale(scale, scale));
+        placeScenePoint(image.center(), area.center());
+    } else {
+        resetTransform();
+        fitInView(m_imageLayer->pixmapItem(), Qt::KeepAspectRatio);
+    }
     emitZoomPercentChanged();
 }
 
@@ -1473,16 +1593,8 @@ void ImageViewer::setSpacePanActive(bool active)
 
 void ImageViewer::setSplitSpacePanActive(bool active)
 {
-    auto *splitter = qobject_cast<QSplitter*>(parentWidget());
-    if (!splitter) {
-        setSpacePanActive(active);
-        return;
-    }
-
-    for (int i = 0; i < splitter->count(); ++i) {
-        if (auto *viewer = qobject_cast<ImageViewer*>(splitter->widget(i)))
-            viewer->setSpacePanActive(active);
-    }
+    for (auto *viewer : splitViewers())
+        viewer->setSpacePanActive(active);
 }
 
 void ImageViewer::setTemporaryZoomActive(bool active)
@@ -1504,16 +1616,8 @@ void ImageViewer::setTemporaryZoomActive(bool active)
 
 void ImageViewer::setSplitTemporaryZoomActive(bool active)
 {
-    auto *splitter = qobject_cast<QSplitter*>(parentWidget());
-    if (!splitter) {
-        setTemporaryZoomActive(active);
-        return;
-    }
-
-    for (int i = 0; i < splitter->count(); ++i) {
-        if (auto *viewer = qobject_cast<ImageViewer*>(splitter->widget(i)))
-            viewer->setTemporaryZoomActive(active);
-    }
+    for (auto *viewer : splitViewers())
+        viewer->setTemporaryZoomActive(active);
 }
 
 void ImageViewer::clearTemporaryInteractionState()
@@ -1913,7 +2017,10 @@ void ImageViewer::applyDragZoom(const QPoint &pos)
     const QPointF center = viewCenter();
     const double factor = std::pow(1.01, zoomDelta);
     scale(factor, factor);
-    centerOn(center);
+    if (m_swipeCanvas)
+        placeScenePoint(center, visibleViewportRect().center());
+    else
+        centerOn(center);
     m_zoomDragLastPos = pos;
     emitZoomPercentChanged();
     syncTransformToSiblings();
@@ -1925,17 +2032,14 @@ void ImageViewer::syncTransformToSiblings()
         return;
 
     const QTransform t = transform();
-    if (QSplitter *splitter = qobject_cast<QSplitter*>(parentWidget())) {
-        for (int i = 0; i < splitter->count(); ++i) {
-            if (ImageViewer *sib = qobject_cast<ImageViewer*>(splitter->widget(i))) {
-                if (sib != this) {
-                    sib->m_syncingScroll = true;
-                    sib->setTransform(t);
-                    sib->m_syncingScroll = false;
-                    sib->emitZoomPercentChanged();
-                }
-            }
-        }
+    for (auto *sibling : splitViewers()) {
+        if (sibling == this)
+            continue;
+        const QScopedValueRollback<bool> guard(sibling->m_syncingScroll, true);
+        sibling->setTransform(t);
+        if (sibling->m_swipeCanvas)
+            sibling->placeScenePoint(sibling->viewCenter(), sibling->visibleViewportRect().center());
+        sibling->emitZoomPercentChanged();
     }
 }
 
@@ -2431,20 +2535,25 @@ void ImageViewer::scrollContentsBy(int dx, int dy)
 
 void ImageViewer::syncToSiblings(int dx, int dy)
 {
-    if (QSplitter *splitter = qobject_cast<QSplitter*>(parentWidget())) {
-        for (int i = 0; i < splitter->count(); ++i) {
-            if (ImageViewer *sibling = qobject_cast<ImageViewer*>(splitter->widget(i))) {
-                if (sibling != this) {
-                    sibling->m_syncingScroll = true;
-                    sibling->horizontalScrollBar()->setValue(
-                        sibling->horizontalScrollBar()->value() - dx); // Negar dx
-                    sibling->verticalScrollBar()->setValue(
-                        sibling->verticalScrollBar()->value() - dy);  // Negar dy
-                    sibling->m_syncingScroll = false;
-                }
-            }
-        }
+    for (auto *sibling : splitViewers()) {
+        if (sibling == this)
+            continue;
+        const QScopedValueRollback<bool> guard(sibling->m_syncingScroll, true);
+        sibling->horizontalScrollBar()->setValue(sibling->horizontalScrollBar()->value() - dx);
+        sibling->verticalScrollBar()->setValue(sibling->verticalScrollBar()->value() - dy);
     }
+}
+
+QList<ImageViewer*> ImageViewer::splitViewers()
+{
+    QList<ImageViewer*> viewers;
+    if (auto *splitter = ViewerSplitter::forViewer(this)) {
+        for (int i = 0; i < splitter->count(); ++i)
+            viewers.append(splitter->viewerAt(i));
+    } else {
+        viewers.append(this);
+    }
+    return viewers;
 }
 
 void ImageViewer::onActiveLayerChanged(Layer *layer)

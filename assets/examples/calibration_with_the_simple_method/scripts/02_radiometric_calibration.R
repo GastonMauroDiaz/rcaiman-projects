@@ -62,7 +62,7 @@ if (!file.exists(write_path)) {
 
 # Calibration -------------------------------------------------------------
 
-ig <- set_internal_geometry(my_entry$raw$dim, spec$geometry$simple_method)
+g <- set_internal_geometry(my_entry$raw$dim, spec$geometry$simple_method)
 
 .fun <- function(suffix, group) {
 
@@ -88,7 +88,7 @@ ig <- set_internal_geometry(my_entry$raw$dim, spec$geometry$simple_method)
   }
 
   query_directions <- read_points(query_path) %>%
-    directions_from_coord(., spec$geometry$simple_method)
+    internal_directions_from_coord(., spec$geometry$simple_method)
 
   sampling_path <- file.path(paste0("pts_", suffix), paste0(suffix, ".csv"))
 
@@ -100,11 +100,11 @@ ig <- set_internal_geometry(my_entry$raw$dim, spec$geometry$simple_method)
   }
 
   sampling_indices <- read_points(sampling_path) %>%
-    add_indices() %>% rem_unselected(., !is.na(ig$off_axis))
+    add_indices() %>% rem_unselected(., !is.na(g$off_axis))
 
   samples <- sample_radiometry(
     r,
-    ig,
+    g,
     query_directions,
     sampling_indices,
     search_radius = 3,
@@ -118,10 +118,10 @@ ig <- set_internal_geometry(my_entry$raw$dim, spec$geometry$simple_method)
 }
 
 # TIP: Use rcaiman-projects to setup the groups. Collection alias can be of help.
-measurements <- rbind(.fun("rad_a", "9 o'clock"),
-                      .fun("rad_b", "3 o'clock"),
-                      .fun("rad_c", "6 o'clock"),
-                      .fun("rad_d", "12 o'clock"))
+measurements <- rbind(.fun("rad_a", "3 o'clock"),
+                      .fun("rad_b", "9 o'clock"),
+                      .fun("rad_c", "12 o'clock"),
+                      .fun("rad_d", "6 o'clock"))
 
 
 calibration <- calibrate_radiometry(measurements)
@@ -131,11 +131,10 @@ calibration <- calibrate_radiometry(measurements)
 
 my_entry <- add_radiometry_spec(
   my_entry,
-  embedded_metadata_sig = "raw",
+  signature = "raw",
   band_spec = "bayer",
   geometry_spec = "simple_method",
   id = "simple_method",
-  type = "flat_field_correction",
   model = "simple_polynomial",
   parameters = list("3.5" = list("Blue" = calibration$vignetting_coef)),
   notes = "Documented in rcaiman.registry.data source code, folder data-raw",
@@ -178,11 +177,11 @@ legend("bottomleft",
        legend = unique(calibration$ds$group),
        pch = 1:4, title = "Data")
 
-theta <- seq(0, pi/2, pi/180)
+off_axis <- seq(0, spec$geometry$simple_method$normalization_angle * pi/180, pi/180)
 lines(
-  theta,
+  off_axis,
   calc_relative_response(
-    theta,
+    off_axis,
     model = "simple_polynomial",
     parameters = calibration$vignetting_coef,
     units = "radian"

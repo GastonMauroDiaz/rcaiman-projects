@@ -145,6 +145,8 @@ PointAttributeTableWindow::PointAttributeTableWindow(
 
     connect(zoomButton, &QPushButton::clicked,
             this, &PointAttributeTableWindow::zoomToSelection);
+    connect(m_table, &QTableView::doubleClicked,
+            this, &PointAttributeTableWindow::zoomToSelection);
     connect(invertButton, &QPushButton::clicked,
             this, [this]() {
                 if (m_layer)
@@ -294,6 +296,7 @@ void PointAttributeTableWindow::updateCounter()
 
 void PointAttributeTableWindow::zoomToSelection()
 {
+    applyTableSelectionToLayer();
     if (m_viewer && m_layer)
         m_viewer->zoomToPointIndices(
             m_layer, m_layer->selectedPointIndices());

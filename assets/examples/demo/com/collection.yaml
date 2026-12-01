@@ -1,0 +1,4 @@
+schema_version: 2
+class: preprocessed_image_collection
+previous_level: "img_l0"
+built_from: ["img_l0"]

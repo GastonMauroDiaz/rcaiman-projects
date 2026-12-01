@@ -1,0 +1,5 @@
+schema_version: 2
+class: processed_image_collection
+alias: "Result"
+image_frame: "img_l0"
+built_from: ["dense_sky_points", "sky_cie"]

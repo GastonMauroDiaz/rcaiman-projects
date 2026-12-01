@@ -134,7 +134,6 @@ QWidget *CollectionStyleDialog::createImageEditor()
     form->addRow("Ramp:", m_ramp);
 
     m_stretch = new QComboBox(widget);
-    m_stretch->addItem("None", static_cast<int>(StretchMode::None));
     m_stretch->addItem("Linear", static_cast<int>(StretchMode::Linear));
     m_stretch->addItem("Gamma", static_cast<int>(StretchMode::Gamma));
     form->addRow("Stretch:", m_stretch);
@@ -218,7 +217,6 @@ void CollectionStyleDialog::loadInitialStyle()
     }
 
     ImageLayerStyle style;
-    style.render.stretchMode = StretchMode::None;
     style.render.tailTrim = false;
     if (m_collection.collectionClass == "preprocessed_image_collection") {
         style.render.mode = RasterRenderMode::Rgb;

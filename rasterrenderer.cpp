@@ -101,6 +101,9 @@ static QRgb colorFromRamp(double value, ColorRamp ramp)
 
 static QRgb categoricalColor(double value)
 {
+    if (value == 0.0)
+        return 0;
+
     uint64_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
 
@@ -387,7 +390,6 @@ QImage RasterRenderer::renderAuto(const RasterData &data) const
     if (data.bands() >= 3) {
         RasterRenderStyle style;
         style.mode = RasterRenderMode::Rgb;
-        style.stretchMode = StretchMode::None;
         double minRgb = 0.0;
         double maxRgb = 1.0;
         computeRgbRenderRange(data, 0, 1, 2, style, minRgb, maxRgb);

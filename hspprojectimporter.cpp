@@ -565,7 +565,6 @@ bool saveMaskCollectionStyle(const QString &collectionDir,
     style.imageStyle.blendMode = ImageBlendMode::Multiply;
     style.imageStyle.render.mode = RasterRenderMode::SingleBand;
     style.imageStyle.render.colorRamp = ColorRamp::RedBlue;
-    style.imageStyle.render.stretchMode = StretchMode::None;
     style.imageStyle.render.tailTrim = false;
     style.imageStyle.render.manualRangeEnabled = false;
     style.imageStyle.render.manualMin = 0.0;
@@ -765,7 +764,6 @@ Project HspProjectImporter::importProject(const HspImportOptions &options,
         imageStyle.kind = CollectionStyleData::Kind::Image;
         imageStyle.imageStyle.render.mode = RasterRenderMode::SingleBand;
         imageStyle.imageStyle.render.colorRamp = ColorRamp::Gray;
-        imageStyle.imageStyle.render.stretchMode = StretchMode::None;
         imageStyle.imageStyle.render.tailTrim = false;
         imageStyle.imageStyle.render.manualRangeEnabled = false;
         imageStyle.imageStyle.render.band = 0;

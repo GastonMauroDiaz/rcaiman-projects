@@ -1,4 +1,4 @@
-rcaiman-projects 0.1.0 - Windows x64
+rcaiman-projects 0.1.2 - Windows x64
 
 GETTING STARTED
 

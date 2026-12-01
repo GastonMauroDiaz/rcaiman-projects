@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/tests">
+        <file>data/registry_snapshot_v4.yaml</file>
+    </qresource>
+</RCC>

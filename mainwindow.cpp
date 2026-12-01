@@ -24,6 +24,8 @@
 #include "ui_mainwindow.h"
 #include "apppreferences.h"
 #include "imageviewer.h"
+#include "viewersplitter.h"
+#include "measurementradiuscontrol.h"
 #include "layersdock.h"
 #include "layermanager.h"
 #include "layer.h"
@@ -38,6 +40,8 @@
 #include "projectcleandialog.h"
 #include "projectcleanupdialog.h"
 #include "projectfilesystemmodel.h"
+#include "projectfileopenpolicy.h"
+#include "projectfiledeletion.h"
 #include "rawreader.h"
 #include "collectiondialog.h"
 #include "collectioneditdialog.h"
@@ -60,6 +64,7 @@
 #include "legacyjpegimporter.h"
 #include "hspimportdialog.h"
 #include "hspprojectimporter.h"
+#include "hspcameraconfig.h"
 #include "shortcuttext.h"
 
 #include <QAction>
@@ -113,7 +118,6 @@
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSlider>
-#include <QSplitter>
 #include <QSet>
 #include <QSpinBox>
 #include <QStyledItemDelegate>
@@ -933,13 +937,12 @@ QStringList collectionRenameReferenceLabels(
 bool widgetHasLayerInsideDirectory(QWidget *widget,
                                    const QString &directoryPath)
 {
-    auto *splitter = qobject_cast<QSplitter*>(widget);
+    auto *splitter = qobject_cast<ViewerSplitter*>(widget);
     if (!splitter)
         return false;
 
     for (int panelIndex = 0; panelIndex < splitter->count(); ++panelIndex) {
-        auto *viewer = qobject_cast<ImageViewer*>(
-            splitter->widget(panelIndex));
+        auto *viewer = splitter->viewerAt(panelIndex);
         if (!viewer || !viewer->layerManager())
             continue;
 
@@ -2676,6 +2679,21 @@ public:
             index.data(ProjectFileMarkedRole).toBool(),
             index.data(ProjectFileDirectlyMarkedRole).toBool());
     }
+
+protected:
+    void initStyleOption(QStyleOptionViewItem *option,
+                         const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (!option->state.testFlag(QStyle::State_Selected))
+            return;
+
+        // Native styles can choose another color group internally. Match the
+        // selected text color already used by this row's dimensions/count.
+        const QBrush selectedText = option->palette.highlightedText();
+        option->palette.setBrush(QPalette::Text, selectedText);
+        option->palette.setBrush(QPalette::HighlightedText, selectedText);
+    }
 };
 
 QString normalizedArtifactPath(const QString &path)
@@ -2786,8 +2804,9 @@ ImageLayerStyle imageStyleFromJson(const QJsonObject &object,
         object.value("mode").toInt(static_cast<int>(render.mode)));
     render.colorRamp = static_cast<ColorRamp>(
         object.value("ramp").toInt(static_cast<int>(render.colorRamp)));
-    render.stretchMode = static_cast<StretchMode>(
-        object.value("stretch").toInt(static_cast<int>(render.stretchMode)));
+    const int stretch = object.value("stretch").toInt(static_cast<int>(render.stretchMode));
+    render.stretchMode = stretch == static_cast<int>(StretchMode::Gamma)
+        ? StretchMode::Gamma : StretchMode::Linear;
     render.tailTrim = object.value("tail_trim").toBool(render.tailTrim);
     render.trimLeftTail =
         object.value("trim_left_tail").toBool(render.trimLeftTail);
@@ -2861,13 +2880,16 @@ bool samePath(const QString &left, const QString &right)
 
 QStringList exampleProjectRoots()
 {
-    QStringList roots;
-    roots << QDir(QCoreApplication::applicationDirPath()).filePath("examples");
+    const QString bundled = QDir(QCoreApplication::applicationDirPath()).filePath("examples");
+    // The build mirrors assets here. Do not also list the source-tree copy,
+    // and respect an intentionally empty bundle instead of reviving old examples.
+    if (QDir(bundled).exists())
+        return {bundled};
 #ifdef EXAMPLES_DIR
-    roots << QString::fromUtf8(EXAMPLES_DIR);
+    return {QString::fromUtf8(EXAMPLES_DIR)};
+#else
+    return {};
 #endif
-    roots.removeDuplicates();
-    return roots;
 }
 
 QString readTextFile(const QString &path)
@@ -2908,39 +2930,6 @@ QVector<ExampleProjectInfo> discoverExampleProjects()
         }
     }
     return examples;
-}
-
-QPixmap circularThumbnail(const QString &resourcePath, int size)
-{
-    const QPixmap original(resourcePath);
-    if (original.isNull())
-        return {};
-
-    QPixmap scaled =
-        original.scaled(size, size,
-                        Qt::KeepAspectRatioByExpanding,
-                        Qt::SmoothTransformation);
-    const QRect cropRect(
-        (scaled.width() - size) / 2,
-        (scaled.height() - size) / 2,
-        size,
-        size);
-    scaled = scaled.copy(cropRect);
-
-    QPixmap thumbnail(size, size);
-    thumbnail.fill(Qt::transparent);
-
-    QPainter painter(&thumbnail);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    QPainterPath clipPath;
-    clipPath.addEllipse(QRectF(0.5, 0.5, size - 1.0, size - 1.0));
-    painter.setClipPath(clipPath);
-    painter.drawPixmap(0, 0, scaled);
-    painter.setClipping(false);
-    painter.setPen(QPen(QColor(220, 220, 220), 1.0));
-    painter.drawEllipse(QRectF(0.5, 0.5, size - 1.0, size - 1.0));
-
-    return thumbnail;
 }
 
 QString collectionStyleKind(const Collection &collection)
@@ -3364,6 +3353,8 @@ MainWindow::MainWindow(QWidget *parent)
             &QAction::triggered,
             this,
             &MainWindow::buildMetadataRules);
+    connect(ui->actionImportHspCameraConfig, &QAction::triggered,
+            this, &MainWindow::importHspCameraConfig);
 
     connect(ui->actionValidateImageMetadata,
             &QAction::triggered,
@@ -3456,6 +3447,9 @@ MainWindow::MainWindow(QWidget *parent)
                 if (ImageViewer *viewer = currentImageViewer())
                     viewer->setMeasurementCircleVisible(visible);
             });
+
+    m_measurementRadiusControl = new MeasurementRadiusControl(this);
+    ui->measurementToolBar->addWidget(m_measurementRadiusControl);
 
     m_zoomPercentSpin = new QDoubleSpinBox(this);
     m_zoomPercentSpin->setRange(1.0, 6400.0);
@@ -3555,6 +3549,18 @@ MainWindow::MainWindow(QWidget *parent)
             &QAction::toggled,
             this,
             &MainWindow::onSyncSplitZoomToggled);
+
+    m_swipeCheck = new QCheckBox(ui->actionSwipe->text(), ui->toolBar);
+    m_swipeCheck->setFocusPolicy(Qt::TabFocus);
+    ui->toolBar->insertWidget(ui->actionSyncSplitViews, m_swipeCheck);
+    connect(m_swipeCheck, &QCheckBox::toggled,
+            ui->actionSwipe, &QAction::setChecked);
+    connect(ui->actionSwipe, &QAction::toggled, this, [this](bool checked) {
+        auto *viewer = currentImageViewer();
+        if (auto *splitter = ViewerSplitter::forViewer(viewer))
+            splitter->setSwipeEnabled(checked);
+        updateSyncControls(viewer);
+    });
 
     m_syncZoomCheck = new QCheckBox("Sync zoom", ui->toolBar);
     m_syncZoomCheck->setChecked(ui->actionSyncSplitZoom->isChecked());
@@ -3912,45 +3918,19 @@ void MainWindow::showAboutDialog()
 
     auto *layout = new QVBoxLayout(&dialog);
 
-    auto *brandSceneLayout = new QHBoxLayout();
-    brandSceneLayout->setSpacing(14);
-    brandSceneLayout->addStretch();
-    const QStringList hemisphericImages = {
-        ":/branding/hemispheric-1.jpg",
-        ":/branding/hemispheric-2.jpg",
-        ":/branding/hemispheric-3.jpg"
-    };
-    for (const QString &imagePath : hemisphericImages) {
-        const QPixmap thumbnail = circularThumbnail(imagePath, 56);
-        if (thumbnail.isNull())
-            continue;
-        auto *imageLabel = new QLabel(&dialog);
-        imageLabel->setFixedSize(56, 56);
-        imageLabel->setPixmap(thumbnail);
-        brandSceneLayout->addWidget(imageLabel);
-    }
-
-    QPixmap iconPixmap(":/branding/rcaiman-icon.png");
+    const QPixmap iconPixmap(":/branding/rcaiman-icon.png");
     if (!iconPixmap.isNull()) {
         auto *iconLabel = new QLabel(&dialog);
-        iconLabel->setFixedSize(88, 88);
+        iconLabel->setFixedSize(160, 160);
         iconLabel->setAlignment(Qt::AlignCenter);
-        iconLabel->setPixmap(
-            iconPixmap.scaled(88, 88,
-                              Qt::KeepAspectRatio,
-                              Qt::SmoothTransformation));
-        brandSceneLayout->addWidget(iconLabel);
-    }
-    brandSceneLayout->addStretch();
-    layout->addLayout(brandSceneLayout);
-
-    QPixmap logoPixmap(":/branding/rcaiman-projects-logo.png");
-    if (!logoPixmap.isNull()) {
-        auto *logoLabel = new QLabel(&dialog);
-        logoLabel->setAlignment(Qt::AlignCenter);
-        logoLabel->setPixmap(
-            logoPixmap.scaledToWidth(420, Qt::SmoothTransformation));
-        layout->addWidget(logoLabel);
+        iconLabel->setAccessibleName("rcaiman suite logo");
+        const qreal pixelRatio = dialog.devicePixelRatioF();
+        QPixmap scaledIcon = iconPixmap.scaled(
+            qRound(160 * pixelRatio), qRound(160 * pixelRatio),
+            Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        scaledIcon.setDevicePixelRatio(pixelRatio);
+        iconLabel->setPixmap(scaledIcon);
+        layout->addWidget(iconLabel, 0, Qt::AlignHCenter);
     }
 
     QString aboutText;
@@ -4404,8 +4384,6 @@ void MainWindow::editProjectDescription()
     }
 
     updateProjectHeader();
-    if (m_projectFileSystemModel)
-        m_projectFileSystemModel->refreshDirectory(m_project.rootPath());
     statusBar()->showMessage("Project description updated", 3000);
 }
 
@@ -4597,7 +4575,9 @@ void MainWindow::extractRawData()
             .arg(failCount)
             .arg(metadataSummary.sidecarsWritten),
         8000);
-    m_projectFileSystemModel->refreshDirectory(sensorDir);
+    // File changes arrive through the filesystem model. Only refresh the count
+    // here, since a full directory refresh resets the grouped explorer.
+    m_projectFileSystemModel->refreshDirectoryCount(sensorDir);
 
     if (!metadataWritten || metadataSummary.metadataErrors > 0) {
         QStringList details;
@@ -4953,6 +4933,8 @@ bool MainWindow::unregisterCollectionAtPath(
     if (!decision.accepted)
         return false;
 
+    const ProjectExplorerViewState viewState =
+        projectExplorerViewState();
     QString errorMessage;
     int updatedDependencies = 0;
     if (!applyUnregisterDependencyCleanup(
@@ -4975,6 +4957,9 @@ bool MainWindow::unregisterCollectionAtPath(
     m_projectFileSystemModel->refreshDirectory(collection.dirPath);
     refreshProjectExplorerCountWatchers();
     updateProjectActions();
+    QTimer::singleShot(0, this, [this, viewState]() {
+        restoreProjectExplorerViewState(viewState);
+    });
 
     const QPointer<CollectionGraphDialog> graphDialog =
         m_collectionGraphDialog;
@@ -5001,11 +4986,38 @@ void MainWindow::onProjectTreeDoubleClicked(const QModelIndex &index)
         return;
 
     const QFileInfo fi(filePath);
-
-    const QStringList imageExtensions = {"tif", "tiff", "png", "jpg", "jpeg", "bmp"};
-    if (imageExtensions.contains(fi.suffix().toLower())) {
+    switch (ProjectFileOpenPolicy::doubleClickAction(fi)) {
+    case ProjectFileOpenPolicy::Action::Ignore:
+        return;
+    case ProjectFileOpenPolicy::Action::OpenTiff:
         openImageAtPath(filePath);
         return;
+    case ProjectFileOpenPolicy::Action::ConfirmExternal:
+        if (QMessageBox::warning(
+                this, "Open with default app",
+                QStringLiteral(
+                    "Opening \"%1\" may run code instead of opening an editor, "
+                    "depending on your system's file associations.\n\n"
+                    "Open it with the default application?").arg(fi.fileName()),
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No) != QMessageBox::Yes) {
+            return;
+        }
+        break;
+    case ProjectFileOpenPolicy::Action::OpenExternal:
+        break;
+    }
+    openProjectFileWithDefaultApp(filePath);
+}
+
+void MainWindow::openProjectFileWithDefaultApp(const QString &filePath)
+{
+    const QFileInfo info(filePath);
+    if (!info.isFile()
+        || !QDesktopServices::openUrl(QUrl::fromLocalFile(info.absoluteFilePath()))) {
+        QMessageBox::warning(
+            this, "Open with default app",
+            "The selected file could not be opened.");
     }
 }
 
@@ -5186,12 +5198,7 @@ void MainWindow::onProjectTreeContextMenu(const QPoint &position)
     }
 
     connect(openDefaultAction, &QAction::triggered, this, [this, info]() {
-        if (!QDesktopServices::openUrl(
-                QUrl::fromLocalFile(info.absoluteFilePath()))) {
-            QMessageBox::warning(
-                this, "Open with default app",
-                "The selected file could not be opened.");
-        }
+        openProjectFileWithDefaultApp(info.absoluteFilePath());
     });
     connect(showInFolderAction, &QAction::triggered, this, [this, info]() {
 #ifdef Q_OS_WIN
@@ -5233,12 +5240,21 @@ void MainWindow::onProjectTreeContextMenu(const QPoint &position)
         const QString parentPath = info.absoluteDir().absolutePath();
         const ProjectExplorerViewState viewState =
             projectExplorerViewState();
-        const bool removed = info.isDir()
-            ? QDir(info.absoluteFilePath()).removeRecursively()
-            : QFile::remove(info.absoluteFilePath());
+        QString deleteError;
+        bool removed = false;
+        if (info.isDir()) {
+            removed = ProjectFileDeletion::removeDirectory(info.absoluteFilePath(), &deleteError);
+        } else {
+            QFile file(info.absoluteFilePath());
+            removed = file.remove();
+            if (!removed)
+                deleteError = file.errorString();
+        }
         if (!removed) {
             QMessageBox::warning(
-                this, "Delete", "The selected item could not be deleted.");
+                this, "Delete",
+                QStringLiteral("Could not delete \"%1\".\n\n%2")
+                    .arg(QDir::toNativeSeparators(info.absoluteFilePath()), deleteError));
             return;
         }
         const QString deletedRelativePath = projectRelativePath(
@@ -6406,13 +6422,13 @@ void MainWindow::onWorkspaceTabChanged(int index)
     }
 
     // Find the first viewer in the splitter for this tab
-    auto *splitter = qobject_cast<QSplitter*>(ui->workspaceTabs->widget(index));
+    auto *splitter = qobject_cast<ViewerSplitter*>(ui->workspaceTabs->widget(index));
     if (!splitter || splitter->count() == 0) {
         onActiveViewerChanged(nullptr);
         return;
     }
 
-    auto *viewer = qobject_cast<ImageViewer*>(splitter->widget(0));
+    auto *viewer = splitter->viewerAt(0);
     m_activeViewer = viewer;
     onActiveViewerChanged(viewer);
 }
@@ -6500,15 +6516,14 @@ ImageViewer *MainWindow::viewerForLayer(PointLayer *layer) const
     for (int tabIndex = 0;
          tabIndex < ui->workspaceTabs->count();
          ++tabIndex) {
-        auto *splitter = qobject_cast<QSplitter*>(
+        auto *splitter = qobject_cast<ViewerSplitter*>(
             ui->workspaceTabs->widget(tabIndex));
         if (!splitter)
             continue;
         for (int panelIndex = 0;
              panelIndex < splitter->count();
              ++panelIndex) {
-            auto *viewer = qobject_cast<ImageViewer*>(
-                splitter->widget(panelIndex));
+            auto *viewer = splitter->viewerAt(panelIndex);
             if (viewer && viewer->layerManager()
                 && viewer->layerManager()->indexOf(layer) >= 0)
                 return viewer;
@@ -6575,7 +6590,7 @@ void MainWindow::splitViewer()
     if (!viewer)
         return;
 
-    auto *splitter = qobject_cast<QSplitter*>(viewer->parentWidget());
+    auto *splitter = ViewerSplitter::forViewer(viewer);
     if (!splitter)
         return;
 
@@ -6583,8 +6598,8 @@ void MainWindow::splitViewer()
     newViewer->setFocusPolicy(Qt::StrongFocus);
     configureViewer(newViewer);
 
-    int idx = splitter->indexOf(viewer);
-    splitter->insertWidget(idx + 1, newViewer);
+    int idx = splitter->indexOfViewer(viewer);
+    splitter->insertViewer(idx + 1, newViewer);
     newViewer->restoreView(viewer->viewTransform(), viewer->viewCenter());
 
     const int totalWidth = splitter->width();
@@ -6610,10 +6625,10 @@ void MainWindow::openImageAtPath(const QString &filePath)
 
     // Check if this image is already open in any viewer across any tab
     for (int t = 0; t < ui->workspaceTabs->count(); ++t) {
-        auto *splitter = qobject_cast<QSplitter*>(ui->workspaceTabs->widget(t));
+        auto *splitter = qobject_cast<ViewerSplitter*>(ui->workspaceTabs->widget(t));
         if (!splitter) continue;
         for (int i = 0; i < splitter->count(); ++i) {
-            auto *v = qobject_cast<ImageViewer*>(splitter->widget(i));
+            auto *v = splitter->viewerAt(i);
             if (v && v->primarySourcePath() == absolutePath) {
                 ui->workspaceTabs->setCurrentIndex(t);
                 v->setFocus();
@@ -6628,8 +6643,8 @@ void MainWindow::openImageAtPath(const QString &filePath)
         return;
     }
 
-    auto *splitter = new QSplitter(Qt::Horizontal);
-    splitter->addWidget(viewer);
+    auto *splitter = new ViewerSplitter;
+    splitter->addViewer(viewer);
 
     const QString tabTitle = fi.fileName();
     const int newIndex = ui->workspaceTabs->addTab(splitter, tabTitle);
@@ -6821,8 +6836,13 @@ void MainWindow::configureViewer(ImageViewer *viewer)
             this, &MainWindow::refreshReloadableArtifactWatchers);
     connect(viewer->layerManager(), &LayerManager::layersChanged,
             this, [this, viewer]() {
-                if (viewer == currentImageViewer())
+                auto *active = currentImageViewer();
+                if (viewer == active) {
                     updateProjectActions();
+                } else if (auto *splitter = ViewerSplitter::forViewer(viewer);
+                           splitter && splitter == ViewerSplitter::forViewer(active)) {
+                    updateSyncControls(active);
+                }
             });
     connect(viewer, &ImageViewer::activatedByClick, this, [this, viewer]() {
         if (m_activeViewer == viewer)
@@ -6855,7 +6875,7 @@ void MainWindow::configureViewer(ImageViewer *viewer)
         if (!v || v != viewer)
             return;
 
-        auto *splitter = qobject_cast<QSplitter*>(v->parentWidget());
+        auto *splitter = ViewerSplitter::forViewer(v);
         if (!splitter)
             return;
 
@@ -6880,13 +6900,11 @@ void MainWindow::configureViewer(ImageViewer *viewer)
             return;
         }
 
-        v->hide();
-        v->setParent(nullptr);
-        v->deleteLater();
+        splitter->removeViewer(v);
         refreshReloadableArtifactWatchers();
 
         if (m_activeViewer == v) {
-            auto *remainingViewer = qobject_cast<ImageViewer*>(splitter->widget(0));
+            auto *remainingViewer = splitter->viewerAt(0);
             m_activeViewer = remainingViewer;
             onActiveViewerChanged(remainingViewer);
             if (remainingViewer)
@@ -6915,7 +6933,7 @@ void MainWindow::updateActiveViewerIndicators()
     for (int tabIndex = 0;
          tabIndex < ui->workspaceTabs->count();
          ++tabIndex) {
-        auto *splitter = qobject_cast<QSplitter*>(
+        auto *splitter = qobject_cast<ViewerSplitter*>(
             ui->workspaceTabs->widget(tabIndex));
         if (!splitter)
             continue;
@@ -6925,8 +6943,7 @@ void MainWindow::updateActiveViewerIndicators()
         for (int panelIndex = 0;
              panelIndex < splitter->count();
              ++panelIndex) {
-            auto *viewer = qobject_cast<ImageViewer*>(
-                splitter->widget(panelIndex));
+            auto *viewer = splitter->viewerAt(panelIndex);
             if (viewer) {
                 viewer->setActivePanelIndicator(
                     showIndicator && viewer == m_activeViewer);
@@ -6937,12 +6954,28 @@ void MainWindow::updateActiveViewerIndicators()
 
 void MainWindow::updateSyncControls(ImageViewer *viewer)
 {
-    auto *splitter = viewer
-        ? qobject_cast<QSplitter*>(viewer->parentWidget())
-        : nullptr;
+    auto *splitter = ViewerSplitter::forViewer(viewer);
     const bool hasSplitSiblings = splitter && splitter->count() > 1;
     const bool syncEnabled = ui->actionSyncSplitViews->isChecked();
     const bool syncZoom = ui->actionSyncSplitZoom->isChecked();
+
+    const bool canSwipe = splitter && splitter->canSwipe();
+    const bool swipeEnabled = canSwipe && splitter->swipeEnabled();
+    const QString swipeToolTip = canSwipe
+        ? QStringLiteral("Drag the divider to reveal either view without moving the images.")
+        : QStringLiteral("Swipe requires two split panels with layers.");
+    {
+        const QSignalBlocker blocker(ui->actionSwipe);
+        ui->actionSwipe->setChecked(swipeEnabled);
+    }
+    ui->actionSwipe->setEnabled(canSwipe);
+    ui->actionSwipe->setToolTip(swipeToolTip);
+    if (m_swipeCheck) {
+        const QSignalBlocker blocker(m_swipeCheck);
+        m_swipeCheck->setChecked(swipeEnabled);
+        m_swipeCheck->setEnabled(canSwipe);
+        m_swipeCheck->setToolTip(swipeToolTip);
+    }
 
     ui->actionSyncSplitViews->setEnabled(hasSplitSiblings);
     ui->actionSyncSplitZoom->setEnabled(
@@ -7032,13 +7065,12 @@ QList<Layer*> MainWindow::reloadableLayersForPath(const QString &path) const
 
     for (int tabIndex = 0; tabIndex < ui->workspaceTabs->count(); ++tabIndex) {
         auto *splitter =
-            qobject_cast<QSplitter*>(ui->workspaceTabs->widget(tabIndex));
+            qobject_cast<ViewerSplitter*>(ui->workspaceTabs->widget(tabIndex));
         if (!splitter)
             continue;
 
         for (int panelIndex = 0; panelIndex < splitter->count(); ++panelIndex) {
-            auto *viewer =
-                qobject_cast<ImageViewer*>(splitter->widget(panelIndex));
+            auto *viewer = splitter->viewerAt(panelIndex);
             if (!viewer || !viewer->layerManager())
                 continue;
 
@@ -7118,13 +7150,12 @@ void MainWindow::refreshReloadableArtifactWatchers()
     QHash<QString, QString> desiredPaths;
     for (int tabIndex = 0; tabIndex < ui->workspaceTabs->count(); ++tabIndex) {
         auto *splitter =
-            qobject_cast<QSplitter*>(ui->workspaceTabs->widget(tabIndex));
+            qobject_cast<ViewerSplitter*>(ui->workspaceTabs->widget(tabIndex));
         if (!splitter)
             continue;
 
         for (int panelIndex = 0; panelIndex < splitter->count(); ++panelIndex) {
-            auto *viewer =
-                qobject_cast<ImageViewer*>(splitter->widget(panelIndex));
+            auto *viewer = splitter->viewerAt(panelIndex);
             if (!viewer || !viewer->layerManager())
                 continue;
 
@@ -7895,15 +7926,14 @@ void MainWindow::saveProjectSession()
     QJsonArray tabs;
     for (int tabIndex = 0; tabIndex < ui->workspaceTabs->count(); ++tabIndex) {
         auto *splitter =
-            qobject_cast<QSplitter*>(ui->workspaceTabs->widget(tabIndex));
+            qobject_cast<ViewerSplitter*>(ui->workspaceTabs->widget(tabIndex));
         if (!splitter)
             continue;
 
         QJsonArray panels;
         int activePanel = 0;
         for (int panelIndex = 0; panelIndex < splitter->count(); ++panelIndex) {
-            auto *viewer =
-                qobject_cast<ImageViewer*>(splitter->widget(panelIndex));
+            auto *viewer = splitter->viewerAt(panelIndex);
             if (!viewer || viewer->primarySourcePath().isEmpty())
                 continue;
 
@@ -8034,7 +8064,7 @@ void MainWindow::restoreProjectSession()
     for (const QJsonValue &tabValue : tabs) {
         const QJsonObject tabObject = tabValue.toObject();
         const QJsonArray panels = tabObject.value("panels").toArray();
-        auto *splitter = new QSplitter(Qt::Horizontal);
+        auto *splitter = new ViewerSplitter;
         int restoredPanels = 0;
         const int activePanel =
             tabObject.value("active_panel").toInt(0);
@@ -8145,7 +8175,7 @@ void MainWindow::restoreProjectSession()
                 viewer->setCoordinateReferenceImage(savedReference);
             }
             configureViewer(viewer);
-            splitter->addWidget(viewer);
+            splitter->addViewer(viewer);
 
             const QJsonArray transformValues =
                 panelObject.value("transform").toArray();
@@ -8192,16 +8222,14 @@ void MainWindow::restoreProjectSession()
 
         QString title = tabObject.value("title").toString();
         if (title.isEmpty()) {
-            auto *viewer =
-                qobject_cast<ImageViewer*>(splitter->widget(0));
+            auto *viewer = splitter->viewerAt(0);
             title = viewer && !viewer->primarySourcePath().isEmpty()
                 ? QFileInfo(viewer->primarySourcePath()).fileName()
                 : QStringLiteral("Viewer");
         }
         ui->workspaceTabs->addTab(splitter, title);
 
-        auto *firstViewer =
-            qobject_cast<ImageViewer*>(splitter->widget(0));
+        auto *firstViewer = splitter->viewerAt(0);
         if (firstViewer && !firstViewer->primarySourcePath().isEmpty()) {
             m_openImageTabs.insert(
                 firstViewer->primarySourcePath(), splitter);
@@ -8219,11 +8247,11 @@ void MainWindow::restoreProjectSession()
 
     if (!requestedActiveViewer
         || ui->workspaceTabs->indexOf(
-            requestedActiveViewer->parentWidget()) != restoredCurrentTab) {
-        auto *splitter = qobject_cast<QSplitter*>(
+            ViewerSplitter::forViewer(requestedActiveViewer)) != restoredCurrentTab) {
+        auto *splitter = qobject_cast<ViewerSplitter*>(
             ui->workspaceTabs->widget(restoredCurrentTab));
         requestedActiveViewer = splitter
-            ? qobject_cast<ImageViewer*>(splitter->widget(0))
+            ? splitter->viewerAt(0)
             : nullptr;
     }
 
@@ -8533,6 +8561,8 @@ void MainWindow::updateMeasurementCircleControl(ImageViewer *viewer)
     ui->actionMeasurementCircle->setChecked(viewer && viewer->measurementCircleVisible());
     ui->actionMeasurementCircle->setEnabled(viewer && viewer->measureDistanceEnabled()
                                            && viewer->measurementVisible());
+    if (m_measurementRadiusControl)
+        m_measurementRadiusControl->setViewer(viewer);
 }
 
 void MainWindow::updateProjectActions()
@@ -8599,6 +8629,57 @@ void MainWindow::updateProjectActions()
         }
     }
     ui->actionExtractRawData->setEnabled(hasRawFiles);
+}
+
+void MainWindow::importHspCameraConfig()
+{
+    const QString sourcePath = QFileDialog::getOpenFileName(
+        this, "Select HSP Camera Config",
+        m_project.isValid() ? m_project.rootPath() : QString(),
+        "HSP camera configs (*.conf *.config);;All files (*)");
+    if (sourcePath.isEmpty())
+        return;
+    HspCameraConfig config;
+    QString error;
+    if (!HspCameraConfigImport::read(sourcePath, &config, &error)) {
+        QMessageBox::warning(this, "Import HSP camera config", error);
+        return;
+    }
+    const QString outputDirectory = m_project.isValid()
+        ? QDir(m_project.rootPath()).filePath("registry_drafts")
+        : QFileInfo(sourcePath).absolutePath();
+    if (!QDir().mkpath(outputDirectory)) {
+        QMessageBox::warning(this, "Import HSP camera config", "Could not create the template folder.");
+        return;
+    }
+    const QString proposed = QDir(outputDirectory).filePath(
+        QFileInfo(sourcePath).completeBaseName() + "_registry_template.R");
+    QString outputPath = QFileDialog::getSaveFileName(
+        this, "Save Registry Entry Template", proposed, "R scripts (*.R *.r)",
+        nullptr, QFileDialog::DontConfirmOverwrite);
+    if (outputPath.isEmpty())
+        return;
+    if (QFileInfo(outputPath).suffix().isEmpty()) outputPath += ".R";
+    if (QFileInfo(outputPath).suffix().compare("R", Qt::CaseInsensitive) != 0) {
+        QMessageBox::warning(this, "Save Registry Entry Template", "Save the template as an .R file.");
+        return;
+    }
+    const ProjectExplorerViewState viewState = projectExplorerViewState();
+    if (!HspCameraConfigImport::writeTemplate(
+            outputPath, config, &error, m_project.isValid() ? m_project.rootPath() : QString())) {
+        QMessageBox::warning(this, "Save Registry Entry Template", error);
+        return;
+    }
+    if (m_project.isValid() && pathBelongsToProject(m_project.rootPath(), outputPath)) {
+        m_projectFileSystemModel->refreshDirectory(QFileInfo(outputPath).absolutePath());
+        QTimer::singleShot(0, this, [this, viewState]() { restoreProjectExplorerViewState(viewState); });
+    }
+    QString message = QStringLiteral("R template and original config copy saved:\n%1\n%2\n\n%3")
+        .arg(QDir::toNativeSeparators(outputPath),
+             QDir::toNativeSeparators(HspCameraConfigImport::sourceCopyPath(outputPath)),
+             config.geometryInterpretation);
+    if (!config.warnings.isEmpty()) message += "\n\n" + config.warnings.join("\n");
+    QMessageBox::information(this, "Registry Entry Template", message);
 }
 
 void MainWindow::buildMetadataRules()
@@ -9105,11 +9186,11 @@ ImageViewer *MainWindow::currentImageViewer() const
     if (index < 0)
         return nullptr;
 
-    auto *splitter = qobject_cast<QSplitter*>(ui->workspaceTabs->widget(index));
+    auto *splitter = qobject_cast<ViewerSplitter*>(ui->workspaceTabs->widget(index));
     if (!splitter || splitter->count() == 0)
         return nullptr;
 
-    return qobject_cast<ImageViewer*>(splitter->widget(0));
+    return splitter->viewerAt(0);
 }
 
 void MainWindow::updateCoordinateStatus(const CursorCoordinateInfo &info)
@@ -10284,8 +10365,6 @@ void MainWindow::createMaskTiffInCollection(
                         RasterRenderMode::SingleBand;
                     maskStyle.imageStyle.render.colorRamp =
                         ColorRamp::RedBlue;
-                    maskStyle.imageStyle.render.stretchMode =
-                        StretchMode::None;
                     maskStyle.imageStyle.render.tailTrim = false;
                     maskStyle.imageStyle.render.manualRangeEnabled = false;
 

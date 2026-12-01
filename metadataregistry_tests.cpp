@@ -31,6 +31,7 @@
 #include "tiffwriter.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -39,10 +40,186 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <yaml-cpp/yaml.h>
+
+namespace {
+
+bool testLegacyStretchStyle()
+{
+    QTemporaryDir directory;
+    if (!directory.isValid())
+        return false;
+    QFile file(CollectionStyleFile::filePath(directory.path()));
+    const QByteArray legacy = "layer: image\nrender:\n  stretch: none\n"
+                              "  tail_trim: false\n  manual_range_enabled: true\n"
+                              "  manual_min: 10\n  manual_max: 200\n";
+    if (!file.open(QIODevice::WriteOnly) || file.write(legacy) != legacy.size())
+        return false;
+    file.close();
+
+    const auto style = CollectionStyleFile::load(directory.path());
+    const auto &render = style.imageStyle.render;
+    if (style.kind != CollectionStyleData::Kind::Image
+        || render.stretchMode != StretchMode::Linear || render.tailTrim
+        || !render.manualRangeEnabled || render.manualMin != 10 || render.manualMax != 200)
+        return false;
+
+    return CollectionStyleFile::save(directory.path(), style)
+        && file.open(QIODevice::ReadOnly)
+        && file.readAll().contains("stretch: linear");
+}
+
+bool testRegistrySnapshots()
+{
+    QFile fixture(":/tests/data/registry_snapshot_v4.yaml");
+    QTemporaryDir directory;
+    if (!directory.isValid() || !fixture.open(QIODevice::ReadOnly)) {
+        qCritical() << "Could not load the registry snapshot fixture.";
+        return false;
+    }
+    try {
+        const YAML::Node original = YAML::Load(fixture.readAll().toStdString());
+        const YAML::Node expectedRules =
+            original["registry_entry"]["signature"]["rules"];
+        if (expectedRules.size() != 18
+            || !original["registry_entry"]["geometry_spec"].IsNull()
+            || !original["registry_entry"]["radiometry_spec"].IsNull()) {
+            qCritical() << "Unexpected registry snapshot fixture contents.";
+            return false;
+        }
+
+        const QString path = QDir(directory.path()).filePath("snapshot.yaml");
+        auto check = [&](const YAML::Node &document, bool expectedSuccess,
+                         const QString &expectedError = QString()) {
+            QFile file(path);
+            const QByteArray yaml = QByteArray::fromStdString(YAML::Dump(document));
+            if (!file.open(QIODevice::WriteOnly)
+                || file.write(yaml) != yaml.size()) {
+                qCritical() << "Could not write the test snapshot:" << file.errorString();
+                return false;
+            }
+            file.close();
+            QList<MetadataRule> rules;
+            QString error;
+            const bool success = MetadataRegistry::readRules(path, &rules, &error);
+            if (success != expectedSuccess
+                || (!success && (error.isEmpty()
+                    || !error.contains(expectedError)))) {
+                qCritical() << "Unexpected snapshot result:" << success << error
+                            << "expected:" << expectedSuccess << expectedError;
+                return false;
+            }
+            if (!success)
+                return true;
+            if (rules.size() != static_cast<qsizetype>(expectedRules.size())) {
+                qCritical() << "Unexpected snapshot rule count:" << rules.size();
+                return false;
+            }
+            for (const MetadataRule &rule : rules) {
+                const YAML::Node expected = expectedRules[rule.id.toStdString()];
+                if (!expected
+                    || rule.group.toStdString() != expected["group"].as<std::string>()
+                    || rule.tag.toStdString() != expected["tag"].as<std::string>()
+                    || rule.label.toStdString() != expected["label"].as<std::string>()
+                    || rule.expected.toStdString() != expected["expected"].as<std::string>()) {
+                    qCritical() << "Snapshot rule changed:" << rule.id;
+                    return false;
+                }
+            }
+            Collection collection;
+            collection.dirPath = directory.path();
+            collection.dirName = "img_l1";
+            collection.collectionClass = "preprocessed_image_collection";
+            collection.registry = "snapshot.yaml";
+            QString resolved;
+            if (!CollectionValidation::resolveRegistry(
+                    directory.path(), collection, &resolved, &error)
+                || resolved != path) {
+                qCritical() << "Snapshot should be eligible for validation:" << error;
+                return false;
+            }
+            return true;
+        };
+
+        if (!check(original, true))
+            return false;
+        YAML::Node version2 = YAML::Clone(original);
+        version2["schema_version"] = 2;
+        version2["registry_entry"]["embedded_metadata_sig"] =
+            YAML::Clone(original["registry_entry"]["signature"]);
+        version2["registry_entry"].remove("signature");
+        if (!check(version2, true))
+            return false;
+
+        for (const int version : {1, 3, 5}) {
+            YAML::Node unsupported = YAML::Clone(original);
+            unsupported["schema_version"] = version;
+            if (!check(unsupported, false, QString(
+                    "schema version %1. Supported versions: 2 and 4.").arg(version))) {
+                return false;
+            }
+        }
+        YAML::Node missingVersion = YAML::Clone(original);
+        missingVersion.remove("schema_version");
+        if (!check(missingVersion, false, "no schema_version"))
+            return false;
+
+        // Reject malformed rules in both supported snapshot layouts.
+        for (const YAML::Node &base : {original, version2}) {
+            const char *key = base["schema_version"].as<int>() == 4
+                ? "signature" : "embedded_metadata_sig";
+            YAML::Node missingRegistry = YAML::Clone(base);
+            missingRegistry.remove("registry_entry");
+            if (!check(missingRegistry, false, "no metadata rules"))
+                return false;
+            YAML::Node missingSignature = YAML::Clone(base);
+            missingSignature["registry_entry"].remove(key);
+            if (!check(missingSignature, false, "no metadata rules"))
+                return false;
+            YAML::Node empty = YAML::Clone(base);
+            empty["registry_entry"][key]["rules"] = YAML::Node(YAML::NodeType::Map);
+            if (!check(empty, false, "no metadata rules"))
+                return false;
+            YAML::Node missing = YAML::Clone(base);
+            missing["registry_entry"][key].remove("rules");
+            if (!check(missing, false, "no metadata rules"))
+                return false;
+            YAML::Node sequence = YAML::Clone(base);
+            sequence["registry_entry"][key]["rules"] = YAML::Node(YAML::NodeType::Sequence);
+            if (!check(sequence, false, "no metadata rules"))
+                return false;
+            YAML::Node duplicate = YAML::Clone(base);
+            duplicate["registry_entry"][key]["rules"]["duplicate"] =
+                YAML::Clone(expectedRules["model"]);
+            if (!check(duplicate, false, "Duplicated metadata rule"))
+                return false;
+            YAML::Node missingField = YAML::Clone(base);
+            missingField["registry_entry"][key]["rules"]["model"].remove("expected");
+            if (!check(missingField, false, "missing fields"))
+                return false;
+        }
+        return true;
+    } catch (const std::exception &error) {
+        qCritical() << "Snapshot test failed:" << error.what();
+        return false;
+    }
+}
+
+}
+
+int runCollectionGraphTests(int argc, char *argv[]);
 
 int main(int argc, char *argv[])
 {
+    if (argc == 2 && QByteArray(argv[1]) == "--collection-graph")
+        return runCollectionGraphTests(argc, argv);
     QCoreApplication application(argc, argv);
+    if (!testLegacyStretchStyle()) {
+        qCritical() << "Legacy stretch: none must load and save as linear without changing the range.";
+        return 110;
+    }
+    if (!testRegistrySnapshots())
+        return 95;
     QString error;
     if (!ExifToolService::isAvailable(&error))
         return 1;
@@ -282,7 +459,7 @@ int main(int argc, char *argv[])
     const CollectionStyleData importedStyle = CollectionStyleFile::load(
         QDir(importedHsp.rootPath()).filePath("preprocessed_Group_A"));
     if (importedStyle.kind != CollectionStyleData::Kind::Image
-        || importedStyle.imageStyle.render.stretchMode != StretchMode::None
+        || importedStyle.imageStyle.render.stretchMode != StretchMode::Linear
         || importedStyle.imageStyle.render.tailTrim) {
         return 76;
     }
@@ -386,6 +563,8 @@ int main(int argc, char *argv[])
     const QByteArray snippetText = snippet.readAll();
     snippet.close();
     if (!snippetText.contains("metadata_rules <- list(")
+        || !snippetText.contains("`add_signature()`")
+        || snippetText.contains("add_embedded_metadata_sig")
         || !snippetText.contains("Quoted \\\"label\\\"")
         || !snippetText.contains("line 1\\nline 2\\\\path")) {
         return 11;

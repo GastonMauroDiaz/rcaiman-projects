@@ -86,7 +86,6 @@ ImageLayerPropertiesWidget::ImageLayerPropertiesWidget(QWidget *parent)
     layout->addRow("Ramp:", m_rampCombo);
 
     m_stretchCombo = new QComboBox(this);
-    m_stretchCombo->addItem("None", static_cast<int>(StretchMode::None));
     m_stretchCombo->addItem("Linear", static_cast<int>(StretchMode::Linear));
     m_stretchCombo->addItem("Gamma", static_cast<int>(StretchMode::Gamma));
     layout->addRow("Stretch:", m_stretchCombo);

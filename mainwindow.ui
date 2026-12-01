@@ -92,6 +92,7 @@
     <addaction name="actionMeasurementCircle"/>
     <addaction name="separator"/>
     <addaction name="actionSplitViewer"/>
+    <addaction name="actionSwipe"/>
     <addaction name="actionSyncSplitViews"/>
     <addaction name="actionSyncSplitZoom"/>
     <addaction name="separator"/>
@@ -102,6 +103,7 @@
      <string>Registry</string>
     </property>
     <addaction name="actionBuildMetadataRules"/>
+    <addaction name="actionImportHspCameraConfig"/>
     <addaction name="actionValidateCollectionMetadata"/>
    </widget>
    <widget class="QMenu" name="menuHelp">
@@ -364,6 +366,11 @@
     <string>Build metadata rules...</string>
    </property>
   </action>
+  <action name="actionImportHspCameraConfig">
+   <property name="text">
+    <string>Import HSP camera config...</string>
+   </property>
+  </action>
   <action name="actionValidateImageMetadata">
    <property name="enabled">
     <bool>false</bool>
@@ -613,6 +620,14 @@ Click empty space to add, drag a point to move it, and use the platform delete m
    </property>
    <property name="toolTip">
     <string>Split the current image viewer into two panels.</string>
+   </property>
+  </action>
+  <action name="actionSwipe">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Swipe</string>
    </property>
   </action>
   <action name="actionSyncSplitViews">

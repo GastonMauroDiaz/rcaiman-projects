@@ -1,0 +1,129 @@
+# Registry entry starting point imported from an HSP camera config.
+# Complete this script block by block. It is NOT a validated registry entry.
+# Uncomment each help() line when working on that block.
+library(rcaiman.registry)
+
+# Original values and expressions are retained as data, never executed.
+legacy <- list(
+  file_name = @@SOURCE_NAME@@,
+  source_copy = @@SOURCE_COPY@@,
+  sha256 = @@SOURCE_HASH@@,
+  timestamp = @@LEGACY_DATE@@,
+  radius = @@LEGACY_RADIUS@@,
+  center = @@CENTER@@,
+  dcraw_parameters = @@DCRAW@@,
+  byte_order = @@BYTE_ORDER@@,
+  geometry_expression = @@ORIGINAL_GEOMETRY@@,
+  response_expression = @@ORIGINAL_RESPONSE@@,
+  geometry_interpretation = @@INTERPRETATION@@,
+  polynomial_at_90 = @@AT_90@@,
+  import_warnings = @@WARNINGS@@
+)
+
+# Instrument: filename-derived suggestions only. Complete the physical components.
+# help("new_registry_entry", package = "rcaiman.registry")
+my_entry <- new_registry_entry(
+  id = @@ID@@,
+  body = @@BODY@@,
+  body_manufacturer = @@MANUFACTURER@@,
+  body_serial = NULL,
+  device = NULL,
+  device_manufacturer = NULL,
+  device_serial = NULL,
+  lens = @@LENS@@,
+  lens_manufacturer = @@LENS_MANUFACTURER@@,
+  lens_serial = NULL,
+  auxiliary_lens = NULL,
+  auxiliary_lens_manufacturer = NULL,
+  auxiliary_lens_serial = NULL,
+  institution = @@INSTITUTION@@
+)
+
+# Signature: first create the rules with Registry > Build metadata rules...
+# @@RULES_HINT@@
+# @@PATH_HINT@@
+path <- @@RULES_PATH@@
+source(path)
+metadata_rules
+
+# For dim, check the actual post-split_cfa() width and height in Project Explorer.
+# dcraw and LibRaw may deliver different frames. See decoder_offset below.
+# help("split_cfa", package = "rcaiman")
+# help("add_signature", package = "rcaiman.registry")
+my_entry <- add_signature(
+  my_entry,
+  id = "raw",
+  dim = c(NA_integer_, NA_integer_),
+  validated_with_libraw = NA_character_,
+  validated_with_exiftool = NA_character_,
+  rules = metadata_rules
+)
+
+# Bands: declare the source CFA pattern and any spectral mapping actually used.
+# help("add_band_spec", package = "rcaiman.registry")
+band_spec_id <- NULL
+my_entry <- add_band_spec(
+  my_entry,
+  signature = "raw",
+  id = band_spec_id,
+  cfa_pattern = NULL,
+  spectral_mapping = NULL
+)
+
+# Geometry: the import heuristic assumes a 90-degree reference. Review its
+# interpretation in legacy$geometry_interpretation. Ambiguous divisors stay NA.
+projection_coefficients <- @@PROJECTION@@  # Increasing powers, including degree zero.
+projection_divisor <- @@DIVISOR@@
+projection_parameters <- projection_coefficients[-1] / projection_divisor
+# Normalized coefficients do not need another factor 0.5.
+
+# Offset between decoder frames BEFORE reducing to the band grid. Verify (0, 0).
+# Full-frame radius/center are assumed. Revise the scale if already in band units.
+decoder_offset <- c(0, 0)
+raw_to_band_scale <- 0.5
+center_of_vision <- (legacy$center + decoder_offset) * raw_to_band_scale
+normalization_radius <- legacy$radius * raw_to_band_scale
+
+# Check the center convention, normalization and supported calculation angles.
+# help("add_geometry_spec", package = "rcaiman.registry")
+# If the core reports a small deficit, consult:
+# help("fix_projection_coef", package = "rcaiman")
+# projection_parameters <- rcaiman::fix_projection_coef(projection_parameters)
+geometry_spec_id <- NULL
+my_entry <- add_geometry_spec(
+  my_entry,
+  signature = "raw",
+  band_spec = band_spec_id,
+  id = geometry_spec_id,
+  model = "radial_projection",
+  parameters = projection_parameters,
+  center_of_vision = round(center_of_vision),
+  normalization_radius = normalization_radius,
+  normalization_angle = 90,
+  notes = paste("Imported from", legacy$file_name, "SHA256", legacy$sha256),
+  contact_information = NULL
+)
+
+# Radiometry: choose the calibrated apertures and band names declared above.
+# @@RESPONSE_HINT@@
+# For geometry only, skip this constructor and leave radiometry_spec_id as NULL.
+# help("add_radiometry_spec", package = "rcaiman.registry")
+radiometry_spec_id <- NULL
+my_entry <- add_radiometry_spec(
+  my_entry,
+  signature = "raw",
+  band_spec = band_spec_id,
+  geometry_spec = geometry_spec_id,
+  id = radiometry_spec_id,
+  model = @@RESPONSE_MODEL@@,
+  parameters = @@RESPONSE_PARAMETERS@@,
+  notes = NULL,
+  contact_information = NULL
+)
+
+# Export the completed branch. NULL radiometry_spec exports geometry only.
+# help("export_registry_snapshot", package = "rcaiman.registry")
+export_registry_snapshot(
+  my_entry, "raw", band_spec_id, geometry_spec_id, radiometry_spec_id,
+  file = @@EXPORT_PATH@@
+)

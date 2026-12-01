@@ -1,36 +1,55 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pointlayer.h"
+#include "pointattributetablewindow.h"
 #include "imageviewer.h"
+#include "imagelayer.h"
+#include "measurementradiuscontrol.h"
+#include "tiffwriter.h"
 #include "layer.h"
 #include "layermanager.h"
+#include "rasterrenderer.h"
+#include "viewersplitter.h"
 
 #include <QApplication>
 #include <QDebug>
 #include <QDoubleSpinBox>
+#include <QFile>
 #include <QGraphicsScene>
 #include <QImage>
+#include <QMainWindow>
 #include <QPaintEvent>
+#include <QPainterPath>
+#include <QPushButton>
 #include <QScrollBar>
-#include <QSplitter>
+#include <QSlider>
+#include <QTemporaryDir>
+#include <QTableView>
+#include <QToolBar>
 
 #include <cmath>
+#include <cstring>
+#include <limits>
 
 namespace {
 class CanvasLayer : public Layer
 {
 public:
-    CanvasLayer() : Layer("Measurement test", QString()) {}
+    explicit CanvasLayer(QColor color = QColor(70, 70, 70))
+        : Layer("Measurement test", QString()), m_color(color) {}
 
     const QVector<QGraphicsItem*> &buildItems(QGraphicsScene *scene) override
     {
         if (!m_itemsBuilt) {
             m_items.append(scene->addRect(QRectF(0, 0, 2000, 1500),
-                QPen(Qt::NoPen), QBrush(QColor(70, 70, 70))));
+                QPen(Qt::NoPen), QBrush(m_color)));
             m_itemsBuilt = true;
         }
         return m_items;
     }
+
+private:
+    QColor m_color;
 };
 
 bool close(double a, double b) { return std::abs(a - b) < 1e-6; }
@@ -67,6 +86,220 @@ bool check(bool condition, const char *message)
     if (!condition)
         qCritical() << message;
     return condition;
+}
+
+bool attributeTableZoomChecks()
+{
+    QTemporaryDir directory;
+    QFile csv(directory.filePath("points.csv"));
+    const QByteArray content = "x,y_down\n800.5,600.5\n1200.5,900.5\n";
+    if (!directory.isValid() || !csv.open(QIODevice::WriteOnly)
+        || csv.write(content) != content.size())
+        return false;
+    csv.close();
+    ImageViewer viewer;
+    viewer.resize(600, 400);
+    viewer.layerManager()->addLayer(new CanvasLayer);
+    auto *layer = new PointLayer(csv.fileName(), viewer.scene());
+    viewer.layerManager()->addLayer(layer);
+    viewer.show();
+    layer->selectPoint(0);
+    PointAttributeTableWindow window(layer, &viewer);
+    window.show();
+    auto *table = window.findChild<QTableView*>();
+    table->sortByColumn(1, Qt::DescendingOrder);
+    QApplication::processEvents();
+    viewer.setZoomPercent(150);
+    viewer.centerOn(500, 500);
+    const QPoint cell = table->visualRect(table->model()->index(0, 1)).center();
+    for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease,
+                             QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type, QPointF(cell), QPointF(table->viewport()->mapToGlobal(cell)),
+                          Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(table->viewport(), &event);
+    }
+    const QPointF doubleClickCenter = viewer.viewCenter();
+    const double zoom = viewer.zoomPercent();
+    if (!check(layer->selectedPointIndices() == QSet<int>{1}
+               && QLineF(doubleClickCenter, QPointF(1200.5, 900.5)).length() < 2,
+               "Double-click must zoom to the clicked row, including sorted and pending selections"))
+        return false;
+    viewer.centerOn(500, 500);
+    bool clicked = false;
+    for (auto *button : window.findChildren<QPushButton*>()) {
+        if (button->text() == "Zoom") {
+            button->click();
+            clicked = true;
+        }
+    }
+    return check(clicked && close(viewer.viewCenter(), doubleClickCenter)
+                 && close(viewer.zoomPercent(), zoom),
+                 "Double-click and the Zoom button must use the same operation");
+}
+
+bool pointLabelPrecisionChecks()
+{
+    QTemporaryDir directory;
+    if (!directory.isValid())
+        return false;
+    QFile csv(directory.filePath("labels.csv"));
+    const QByteArray content = "x,y_down,decimal,small,code,note\n"
+                               "0.5,0.5,12.3456789,0.001234567,123456,Plot A\n";
+    if (!csv.open(QIODevice::WriteOnly) || csv.write(content) != content.size())
+        return false;
+    csv.close();
+
+    QGraphicsScene scene;
+    PointLayer layer(csv.fileName(), &scene);
+    const auto &items = layer.buildItems(&scene);
+    if (!check(items.size() == 1 && items.first()->childItems().size() == 1,
+               "Expected one point and one label item"))
+        return false;
+    const auto *label = items.first()->childItems().first();
+    const auto labelMatches = [&](const QString &field, const QString &text) {
+        layer.setLabelField(field);
+        QFont font;
+        font.setPointSizeF(layer.style().labelSize);
+        QPainterPath expected;
+        expected.addText(0, 0, font, text);
+        return label->isVisible() && label->shape() == expected;
+    };
+
+    return check(labelMatches("decimal", "12.3") && labelMatches("small", "0.00123")
+                 && labelMatches("code", "123456") && labelMatches("note", "Plot A")
+                 && labelMatches("__id__", "1")
+                 && close(layer.collection().points().first().attributes.first().toDouble(), 12.3456789),
+                 "Only decimal labels should be rounded, without changing the stored value");
+}
+
+bool categoricalTransparencyChecks()
+{
+    const float values[] = {0.0f, -0.0f, 1.0f, 2.0f, 1.0f};
+    RasterData raster;
+    raster.allocate(5, 1, 1, RasterData::DataType::Float32);
+    std::memcpy(raster.rawData().data(), values, sizeof(values));
+
+    RasterRenderer renderer;
+    RasterRenderStyle style;
+    style.colorRamp = ColorRamp::Categorical;
+    const QImage categorical = renderer.render(raster, style);
+    if (!check(!categorical.isNull()
+               && qAlpha(categorical.pixel(0, 0)) == 0 && qAlpha(categorical.pixel(1, 0)) == 0
+               && qAlpha(categorical.pixel(2, 0)) == 255 && qAlpha(categorical.pixel(3, 0)) == 255
+               && categorical.pixel(2, 0) == categorical.pixel(4, 0),
+               "Only zero should be transparent in the categorical palette"))
+        return false;
+
+    style.colorRamp = ColorRamp::Gray;
+    const QImage gray = renderer.render(raster, style);
+    return check(!gray.isNull() && qAlpha(gray.pixel(0, 0)) == 255,
+                 "Zero must remain opaque in continuous palettes");
+}
+
+bool swipeChecks()
+{
+    ViewerSplitter split;
+    auto *left = new ImageViewer;
+    auto *right = new ImageViewer;
+    split.addViewer(left);
+    split.addViewer(right);
+    split.resize(1200, 700);
+    left->layerManager()->addLayer(new CanvasLayer(Qt::red));
+    split.setSwipeEnabled(true);
+    if (!check(!split.swipeEnabled(), "Swipe requires layers in both panels"))
+        return false;
+
+    right->layerManager()->addLayer(new CanvasLayer(Qt::blue));
+    split.show();
+    split.setSizes({600, 600});
+    QApplication::processEvents();
+    left->restoreView(QTransform::fromScale(1.2, 1.2), QPointF(1000, 750));
+    right->restoreView(QTransform::fromScale(0.25, 0.25), QPointF(1000, 750));
+    const auto screenPosition = [&split](ImageViewer *viewer, const QPointF &point) {
+        return viewer->viewport()->mapTo(&split, viewer->mapFromScene(point));
+    };
+    const QPointF landmark(1000, 750);
+    const QPoint leftBefore = screenPosition(left, landmark);
+    const QPoint rightBefore = screenPosition(right, landmark);
+
+    ImageViewer::setSyncEnabled(true);
+    ImageViewer::setSyncZoomEnabled(true);
+    split.setSwipeEnabled(true);
+    QApplication::processEvents();
+    const QPoint leftAtEntry = screenPosition(left, landmark);
+    const QPoint rightAtEntry = screenPosition(right, landmark);
+    if (!check(split.swipeEnabled()
+               && (leftAtEntry - leftBefore).manhattanLength() <= 1
+               && (rightAtEntry - rightBefore).manhattanLength() <= 1
+               && !left->horizontalScrollBar()->isVisible()
+               && !left->verticalScrollBar()->isVisible()
+               && !right->horizontalScrollBar()->isVisible(),
+               "Entering Swipe must preserve both positions and hide the scrollbars"))
+        return false;
+
+    const QPoint sample(720, 350);
+    const auto colorAtSample = [&]() {
+        const QImage image = split.grab().toImage();
+        return image.pixelColor(QPointF(sample * image.devicePixelRatio()).toPoint());
+    };
+    if (!check(colorAtSample() == QColor(Qt::blue), "The right side must show the right viewer"))
+        return false;
+    auto *handle = split.handle(1);
+    const QPoint handleStart = handle->rect().center();
+    const QPoint handleGlobal = handle->mapToGlobal(handleStart);
+    const auto moveHandle = [handle](QEvent::Type type, const QPoint &local, const QPoint &global,
+                                     Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(local), QPointF(global), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(handle, &event);
+    };
+    const QPoint sweep(240, 0);
+    moveHandle(QEvent::MouseButtonPress, handleStart, handleGlobal, Qt::LeftButton, Qt::LeftButton);
+    moveHandle(QEvent::MouseMove, handleStart + sweep, handleGlobal + sweep, Qt::NoButton, Qt::LeftButton);
+    moveHandle(QEvent::MouseButtonRelease, handleStart, handleGlobal + sweep, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    if (!check(colorAtSample() == QColor(Qt::red)
+               && screenPosition(left, landmark) == leftAtEntry
+               && screenPosition(right, landmark) == rightAtEntry
+               && close(left->zoomPercent(), 120) && close(right->zoomPercent(), 25),
+               "The divider must reveal the other viewer without moving or zooming either"))
+        return false;
+
+    ImageViewer::setSyncEnabled(false);
+    right->setPanModeEnabled(true);
+    const QPoint panStart = right->viewport()->mapFrom(&split, QPoint(1000, 350));
+    mouse(*right, QEvent::MouseButtonPress, panStart, Qt::LeftButton, Qt::LeftButton);
+    mouse(*right, QEvent::MouseMove, panStart + QPoint(30, 20), Qt::NoButton, Qt::LeftButton);
+    mouse(*right, QEvent::MouseButtonRelease, panStart + QPoint(30, 20), Qt::LeftButton, Qt::NoButton);
+    right->setPanModeEnabled(false);
+    if (!check(screenPosition(right, landmark) == rightAtEntry + QPoint(30, 20)
+               && screenPosition(left, landmark) == leftAtEntry,
+               "A fitting image must still pan independently with Sync off"))
+        return false;
+
+    split.setSwipeEnabled(false);
+    QApplication::processEvents();
+    if (!check(left->width() == split.sizes().at(0) && right->width() == split.sizes().at(1)
+               && left->horizontalScrollBar()->isVisible()
+               && close(left->zoomPercent(), 120) && close(right->zoomPercent(), 25),
+               "Exiting Swipe must restore normal split geometry without changing zoom"))
+        return false;
+
+    split.setSwipeEnabled(true);
+    right->layerManager()->removeLayer(0);
+    if (!check(!split.swipeEnabled() && !split.canSwipe(), "Swipe must end when a panel empties"))
+        return false;
+    right->layerManager()->addLayer(new CanvasLayer);
+    split.setSwipeEnabled(true);
+    right->setZoomPercent(1);
+    const QPoint tinyBefore = screenPosition(right, landmark);
+    right->horizontalScrollBar()->setValue(right->horizontalScrollBar()->value() - 20);
+    if (!check(screenPosition(right, landmark) == tinyBefore + QPoint(20, 0),
+               "Swipe must allow panning after zooming out to the minimum percentage"))
+        return false;
+    split.removeViewer(right);
+    return check(!split.swipeEnabled() && split.count() == 1 && split.viewerAt(0) == left,
+                 "Closing a Swipe panel must leave the other viewer in a normal split");
 }
 
 class PaintTracker : public QObject
@@ -318,15 +551,257 @@ bool circleChecks(ImageViewer &viewer)
     viewer.setMeasurementCircleVisible(true);
     return true;
 }
+
+bool scaleChecks(ImageViewer &viewer)
+{
+    unlock(viewer);
+    const auto saved = vertices(viewer);
+    const std::array<QPointF, 3> original{QPointF(0, 0), QPointF(400, 0), QPointF(0, 300)};
+    for (int i = 0; i < 3; ++i)
+        viewer.setMeasurementVertex(i, original[i]);
+    const MeasurementCircle initial = viewer.measurementCircumcircle();
+    const std::array<double, 3> angles{viewer.measurementAngleDegrees(0),
+        viewer.measurementAngleDegrees(1), viewer.measurementAngleDegrees(2)};
+    const double zoom = viewer.zoomPercent();
+    viewer.setMeasurementCircleVisible(false);
+    for (double radius : {500.0, 62.5, 2500.0, 0.01, 250.0}) {
+        if (!check(viewer.canScaleMeasurement() && viewer.setMeasurementRadius(radius),
+                   "A valid unlocked triangle must scale even with the circle hidden"))
+            return false;
+        const MeasurementCircle circle = viewer.measurementCircumcircle();
+        if (!check(circle.valid && close(circle.center, initial.center) && close(circle.radius, radius)
+                   && close(viewer.zoomPercent(), zoom), "Scaling must preserve O and viewer zoom"))
+            return false;
+        for (int vertex = 0; vertex < 3; ++vertex) {
+            const QPointF expected = initial.center + (original[vertex] - initial.center) * (radius / initial.radius);
+            if (!check(close(viewer.measurementVertex(vertex), expected)
+                       && close(viewer.measurementAngleDegrees(vertex), angles[vertex]),
+                       "Uniform scaling must preserve all vertex directions and angles"))
+                return false;
+        }
+    }
+    for (int mask = 0; mask < 8; ++mask) {
+        for (int i = 0; i < 3; ++i)
+            viewer.setMeasurementVertexLocked(i, mask & (1 << i));
+        const auto before = vertices(viewer);
+        if (!check(viewer.canScaleMeasurement() == (mask == 0)
+                   && viewer.setMeasurementRadius(500) == (mask == 0),
+                   "Any closed lock must disable whole-triangle scaling"))
+            return false;
+        if (mask && !check(vertices(viewer) == before, "Rejected scaling must not change locked geometry"))
+            return false;
+        unlock(viewer);
+    }
+    for (double invalid : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+                           std::numeric_limits<double>::quiet_NaN()}) {
+        const auto before = vertices(viewer);
+        if (!check(!viewer.setMeasurementRadius(invalid) && vertices(viewer) == before,
+                   "Zero, negative and non-finite radii must leave all vertices unchanged"))
+            return false;
+    }
+    viewer.setMeasurementVertex(0, QPointF(1e9, 1e9));
+    viewer.setMeasurementVertex(1, QPointF(1e9 + 400, 1e9));
+    viewer.setMeasurementVertex(2, QPointF(1e9, 1e9 + 300));
+    const auto large = vertices(viewer);
+    if (!check(!viewer.setMeasurementRadius(1e-100) && vertices(viewer) == large,
+               "Floating-point collapse must be rejected atomically"))
+        return false;
+    viewer.setMeasurementVertex(0, QPointF(0, 0));
+    viewer.setMeasurementVertex(1, QPointF(100, 0));
+    viewer.setMeasurementVertex(2, QPointF(200, 0));
+    const auto aligned = vertices(viewer);
+    if (!check(!viewer.canScaleMeasurement() && !viewer.setMeasurementRadius(100)
+               && vertices(viewer) == aligned, "An undefined circumcenter cannot be used to scale"))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        viewer.setMeasurementVertex(i, saved[i]);
+    viewer.setMeasurementCircleVisible(true);
+    return true;
+}
+
+bool radiusToolbarLayoutChecks(const QString &screenshotPath)
+{
+    ImageViewer viewer;
+    viewer.layerManager()->addLayer(new CanvasLayer);
+    viewer.setMeasureDistanceEnabled(true);
+    QMainWindow window;
+    window.setCentralWidget(new QWidget);
+    auto *interaction = window.addToolBar("Interaction");
+    interaction->addAction("Pan");
+    interaction->addAction("Zoom");
+    auto *toolbar = window.addToolBar("Measurement");
+    toolbar->addAction("Triangle");
+    toolbar->addAction("Circle");
+    auto *control = new MeasurementRadiusControl;
+    control->setViewer(&viewer);
+    toolbar->addWidget(control);
+    window.resize(1366, 300);
+    window.show();
+    const auto compact = [](MeasurementRadiusControl *widget) {
+        const auto *slider = widget->findChild<QSlider*>("measurementRadiusSlider");
+        const auto *spin = widget->findChild<QDoubleSpinBox*>("measurementRadiusSpin");
+        return widget->width() <= widget->sizeHint().width() + 1
+            && spin->x() - slider->geometry().right() - 1 <= 4;
+    };
+    for (int width : {1366, 1920, 900}) {
+        window.resize(width, 300);
+        QApplication::processEvents();
+        if (!check(compact(control),
+                   "A docked measurement control must not stretch or distribute surplus toolbar space"))
+            return false;
+    }
+    if (!screenshotPath.isEmpty() && !toolbar->grab().save(screenshotPath + ".docked.png"))
+        return false;
+    QToolBar floating;
+    floating.addAction("Triangle");
+    floating.addAction("Circle");
+    auto *floatingControl = new MeasurementRadiusControl;
+    floatingControl->setViewer(&viewer);
+    floating.addWidget(floatingControl);
+    floating.show();
+    QApplication::processEvents();
+    if (!check(compact(floatingControl)
+               && control->width() == floatingControl->width(),
+               "Docked and floating radius controls must retain the same compact width"))
+        return false;
+    if (!screenshotPath.isEmpty() && !floating.grab().save(screenshotPath + ".floating.png"))
+        return false;
+    return true;
+}
+
+bool radiusControlChecks(const QString &screenshotPath)
+{
+    QTemporaryDir directory;
+    QString error;
+    auto writeImage = [&](const QString &name, int width, int height) {
+        RasterData raster;
+        raster.allocate(width, height, 1, RasterData::DataType::UInt8);
+        raster.rawData().fill(0);
+        const QString path = directory.filePath(name);
+        return TiffWriter::write(path, raster, &error) ? path : QString();
+    };
+    const QString smallPath = writeImage("small.tif", 120, 160);
+    const QString largePath = writeImage("large.tif", 300, 400);
+    if (!check(directory.isValid() && !smallPath.isEmpty() && !largePath.isEmpty(),
+               "Radius controls need two real reference images"))
+        return false;
+    ImageViewer viewer, sibling;
+    auto *small = new ImageLayer(smallPath);
+    auto *large = new ImageLayer(largePath);
+    viewer.layerManager()->addLayer(small);
+    viewer.layerManager()->addLayer(large);
+    viewer.setCoordinateReferenceImage(small);
+    viewer.setMeasureDistanceEnabled(true);
+    for (int i = 0; i < 3; ++i)
+        viewer.setMeasurementVertex(i, std::array<QPointF, 3>{QPointF(0, 0), QPointF(60, 0), QPointF(0, 80)}[i]);
+    MeasurementRadiusControl control;
+    control.setViewer(&viewer);
+    auto *slider = control.findChild<QSlider*>("measurementRadiusSlider");
+    auto *spin = control.findChild<QDoubleSpinBox*>("measurementRadiusSpin");
+    if (!check(slider && spin && slider->isEnabled() && spin->isEnabled() && close(spin->value(), 50),
+               "Radius controls must reflect an existing measurement without rounding its geometry"))
+        return false;
+    const auto original = vertices(viewer);
+    const QPointF precise = original[1] + QPointF(0.12345, 0.54321);
+    viewer.setMeasurementVertex(1, precise);
+    if (!check(viewer.measurementVertex(1) == precise,
+               "Refreshing a rounded radius display must not round the actual vertices"))
+        return false;
+    viewer.setMeasurementVertex(1, original[1]);
+    if (!screenshotPath.isEmpty()) {
+        control.resize(control.sizeHint());
+        if (!check(control.grab().save(screenshotPath), "The radius toolbar control must render"))
+            return false;
+    }
+    const QPointF center = viewer.measurementCircumcircle().center;
+    slider->setValue(slider->maximum());
+    if (!check(close(spin->value(), 200) && close(viewer.measurementCircumcircle().radius, 200)
+               && close(viewer.measurementCircumcircle().center, center),
+               "The initial slider maximum must equal the reference image diagonal"))
+        return false;
+    spin->setValue(400);
+    if (!check(close(viewer.measurementCircumcircle().radius, 400)
+               && slider->value() == slider->maximum(), "Numeric entry must expand the slider past the diagonal"))
+        return false;
+    slider->setValue(slider->maximum() / 2);
+    const double halfRadius = viewer.measurementCircumcircle().radius;
+    if (!check(halfRadius > 0 && halfRadius < 100, "The radius slider must offer nonlinear fine control"))
+        return false;
+    slider->setValue(slider->maximum());
+    if (!check(close(viewer.measurementCircumcircle().radius, 400),
+               "Shrinking must not change an expanded slider range or cause a release jump"))
+        return false;
+    viewer.setCoordinateReferenceImage(large);
+    slider->setValue(slider->maximum());
+    if (!check(close(viewer.measurementCircumcircle().radius, 500),
+               "Changing the reference image must update the slider's diagonal"))
+        return false;
+    viewer.setZoomPercent(200);
+    viewer.setMeasurementCircleVisible(false);
+    if (!check(spin->isEnabled() && close(spin->value(), 500),
+               "Hiding the circle or zooming must not alter pixel radius or disable scaling"))
+        return false;
+    const auto beforeLock = vertices(viewer);
+    viewer.setMeasurementVertexLocked(1, true);
+    if (!check(!spin->isEnabled() && !slider->isEnabled() && spin->toolTip().contains("Unlock")
+               && vertices(viewer) == beforeLock, "Locks must disable both controls with an explanation"))
+        return false;
+    viewer.setMeasurementVertexLocked(1, false);
+    if (!check(spin->isEnabled() && slider->isEnabled(), "Unlocking must restore the controls"))
+        return false;
+    slider->setValue(slider->minimum());
+    if (!check(close(viewer.measurementCircumcircle().radius, 0.01)
+               && close(viewer.measurementCircumcircle().center, center),
+               "The slider minimum must remain positive, preserving the figure and O"))
+        return false;
+    sibling.layerManager()->addLayer(new CanvasLayer);
+    sibling.setMeasureDistanceEnabled(true);
+    const auto inactive = vertices(viewer);
+    control.setViewer(&sibling);
+    spin->setValue(123.45);
+    if (!check(close(sibling.measurementCircumcircle().radius, 123.45)
+               && vertices(viewer) == inactive, "Toolbar scaling must affect only the selected viewer"))
+        return false;
+    sibling.setMeasurementVertex(0, QPointF(0, 0));
+    sibling.setMeasurementVertex(1, QPointF(100, 0));
+    sibling.setMeasurementVertex(2, QPointF(200, 0));
+    if (!check(!spin->isEnabled() && !slider->isEnabled() && spin->toolTip().contains("aligned"),
+               "Degenerate geometry must disable the radius controls with an explanation"))
+        return false;
+    sibling.setMeasureDistanceEnabled(false);
+    if (!check(!spin->isEnabled() && spin->text().contains("-"), "Clearing a measurement must clear its radius"))
+        return false;
+    control.setViewer(nullptr);
+    if (!check(!spin->isEnabled() && !slider->isEnabled(), "No active viewer must disable radius controls"))
+        return false;
+    auto *temporaryViewer = new ImageViewer;
+    temporaryViewer->layerManager()->addLayer(new CanvasLayer);
+    temporaryViewer->setMeasureDistanceEnabled(true);
+    control.setViewer(temporaryViewer);
+    delete temporaryViewer;
+    if (!check(!spin->isEnabled() && !slider->isEnabled(), "Closing a viewer must safely detach its radius control"))
+        return false;
+    return true;
+}
 }
 
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     app.setFont(QFont(QStringLiteral("Segoe UI"), 9));
-    QSplitter split;
-    auto *left = new ImageViewer(&split);
-    auto *right = new ImageViewer(&split);
+    if (!attributeTableZoomChecks())
+        return 38;
+    if (!pointLabelPrecisionChecks())
+        return 37;
+    if (!categoricalTransparencyChecks())
+        return 36;
+    if (!swipeChecks())
+        return 35;
+    ViewerSplitter split;
+    auto *left = new ImageViewer;
+    auto *right = new ImageViewer;
+    split.addViewer(left);
+    split.addViewer(right);
     split.resize(1200, 700);
     left->layerManager()->addLayer(new CanvasLayer);
     right->layerManager()->addLayer(new CanvasLayer);
@@ -488,7 +963,9 @@ int main(int argc, char **argv)
                "Coincident vertices must remain separable by dragging"))
         return 21;
 
-    if (!lockChecks(*left) || !circleChecks(*left))
+    if (!lockChecks(*left) || !circleChecks(*left) || !scaleChecks(*left)
+        || !radiusToolbarLayoutChecks(argc > 1 ? QString::fromLocal8Bit(argv[1]) + ".toolbar" : QString())
+        || !radiusControlChecks(argc > 1 ? QString::fromLocal8Bit(argv[1]) + ".radius.png" : QString()))
         return 27;
 
     const QImage rendered = right->viewport()->grab().toImage();

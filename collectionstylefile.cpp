@@ -76,18 +76,13 @@ ColorRamp parseRamp(const QString &value)
 
 QString stretchName(StretchMode mode)
 {
-    switch (mode) {
-    case StretchMode::Gamma: return "gamma";
-    case StretchMode::Linear: return "linear";
-    default: return "none";
-    }
+    return mode == StretchMode::Gamma ? "gamma" : "linear";
 }
 
 StretchMode parseStretch(const QString &value)
 {
-    if (value == "gamma") return StretchMode::Gamma;
-    if (value == "linear") return StretchMode::Linear;
-    return StretchMode::None;
+    // Legacy "none" used the same mapping as linear.
+    return value == "gamma" ? StretchMode::Gamma : StretchMode::Linear;
 }
 
 QString blendModeName(ImageBlendMode mode)

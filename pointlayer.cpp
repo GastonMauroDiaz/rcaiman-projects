@@ -521,7 +521,13 @@ QString PointLayer::labelTextForPoint(int index) const
         return {};
     }
 
-    return attributes.at(attributeIndex).toString();
+    const QVariant &value = attributes.at(attributeIndex);
+    if (value.typeId() == QMetaType::Double || value.typeId() == QMetaType::Float) {
+        const double number = value.toDouble();
+        if (std::isfinite(number))
+            return QString::number(number, 'g', 3);
+    }
+    return value.toString();
 }
 
 QColor PointLayer::selectionColor() const

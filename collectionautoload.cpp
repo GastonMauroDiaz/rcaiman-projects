@@ -272,19 +272,16 @@ ImageLayerStyle CollectionStyleResolver::imageStyle(
     ImageLayerStyle style;
 
     if (collection.collectionClass == "preprocessed_image_collection") {
-        style.render.stretchMode = StretchMode::None;
         style.render.tailTrim = false;
         style.render.mode = RasterRenderMode::Rgb;
         style.render.redBand = 0;
         style.render.greenBand = 1;
         style.render.blueBand = 2;
     } else if (collection.collectionClass == "processed_image_collection") {
-        style.render.stretchMode = StretchMode::None;
         style.render.tailTrim = false;
         style.render.mode = RasterRenderMode::SingleBand;
         style.render.colorRamp = ColorRamp::GreenMagenta;
     } else if (collection.collectionClass == "segmentation_collection") {
-        style.render.stretchMode = StretchMode::None;
         style.render.tailTrim = false;
         style.render.mode = RasterRenderMode::SingleBand;
         style.render.colorRamp = rasterHasExactlyTwoClasses(rasterData)

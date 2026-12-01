@@ -46,11 +46,11 @@ lapply(files, function(x){
   metadata$date_time_original
 }) %>% unlist()
 
-ig <- set_internal_geometry(my_entry$raw$dim, geometry)
+g <- set_internal_geometry(my_entry$raw$dim, geometry)
 radiometry <- get_radiometry_spec(geometry, "simple_method")
-ff <- flat_field_image(ig$off_axis,
+ff <- flat_field_image(g$off_axis,
                        "simple_polynomial",
-                       radiometry$parameters$`3.5`$Blue)
+                       radiometry$parameters[[names(radiometry$parameters)]]$Blue)
 
 r_cal <- read_caim(files[aperture == names(radiometry$parameters)])
 r_cal <- apply_flat_field(r_cal, ff)
@@ -61,32 +61,33 @@ r_cal <- apply_flat_field(r_cal, ff)
 query_directions <- fibonacci_directions(5)
 m <- read_bin("mask_crosscal_rad/DSC_0134.tif")
 
-ig_masked <- ig
-ig_masked[!m] <- NA
+g_restricted <- g
+g_restricted[!m] <- NA
 
-fov <- extract_field_of_view(ig_masked)
-query_directions <- intersect_directions_to_area(query_directions, fov)
-query_coord <- coord_from_directions(query_directions, geometry) %>% add_xy(., nrow(ig))
-plot(ig_masked$off_axis)
+fov <- extract_fov(g_restricted)
+query_directions <- select_directions_in_fov(query_directions, fov)
+query_coord <- coord_from_internal_directions(query_directions, geometry) %>%
+  add_xy(., nrow(g))
+plot(g_restricted$off_axis)
 points(query_coord$x, query_coord$y)
 
 sampling_indices <- read_points("pts_crosscal_rad/DSC_0134.csv") %>%
-  add_indices() %>% rem_unselected(., !is.na(ig$off_axis))
+  add_indices() %>% rem_unselected(., !is.na(g$off_axis))
 
-
+search_radius <- 2.5
 measurements_cal <- sample_radiometry(r_cal,
-                                      ig,
+                                      g,
                                       query_directions,
                                       sampling_indices,
-                                      search_radius = 1)
+                                      search_radius)
 
 
 calibration <- lapply(files[-1], function(x) {
   measurements_uncal <- sample_radiometry(read_caim(x),
-                                          ig,
+                                          g,
                                           query_directions,
                                           sampling_indices,
-                                          search_radius = 1)
+                                          search_radius)
   crosscalibrate_radiometry(measurements_uncal$measurements,
                             measurements_cal$measurements, degree = 3)
 
@@ -116,11 +117,10 @@ names(parameters) <- aperture[-1]
 
 my_entry <- add_radiometry_spec(
   my_entry,
-  embedded_metadata_sig = "raw",
+  signature = "raw",
   band_spec = "bayer",
   geometry_spec = "simple_method",
   id = "crosscalibration",
-  type = "flat_field_correction",
   model = "simple_polynomial",
   parameters = parameters,
   notes = "Documented in rcaiman.registry.data source code, folder data-raw",

@@ -1,0 +1,4 @@
+schema_version: 2
+class: processed_image_collection
+image_frame: "img_l0"
+built_from: ["sparse_sky_points", "sun_mark"]

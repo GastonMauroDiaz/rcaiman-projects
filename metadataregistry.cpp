@@ -269,7 +269,7 @@ QString rSnippet(const QString &draftFilePath,
     out << "# Metadata profile: " << ExifToolService::Profile << "\n";
     out << "# ExifTool version: " << exifToolVersion << "\n";
     out << "# Use this object as `rules = metadata_rules` in "
-           "`add_embedded_metadata_sig()`.\n\n";
+           "`add_signature()`.\n\n";
     out << "metadata_rules <- list(\n";
     for (int i = 0; i < rules.size(); ++i) {
         const MetadataRule &rule = rules[i];
@@ -464,15 +464,33 @@ bool MetadataRegistry::readRules(const QString &filePath,
                 throw std::runtime_error("Unsupported draft schema version.");
             rulesNode = document["rules"];
         } else {
-            if (!document["schema_version"]
-                || document["schema_version"].as<int>() != 2) {
+            if (!document["schema_version"]) {
                 throw std::runtime_error(
-                    "Only registry snapshot schema version 2 is supported.");
+                    "The registry snapshot has no schema_version.");
             }
-            rulesNode =
-                document["registry_entry"]["embedded_metadata_sig"]["rules"];
+            const int version = document["schema_version"].as<int>();
+            const char *signatureKey = nullptr;
+            switch (version) {
+            case 2:
+                signatureKey = "embedded_metadata_sig";
+                break;
+            case 4:
+                signatureKey = "signature";
+                break;
+            default:
+                throw std::runtime_error(QString(
+                    "Unsupported registry snapshot schema version %1. "
+                    "Supported versions: 2 and 4.").arg(version).toStdString());
+            }
+            const YAML::Node registry = document["registry_entry"];
+            if (!registry || !registry.IsMap())
+                throw std::runtime_error("The YAML file contains no metadata rules.");
+            const YAML::Node signature = registry[signatureKey];
+            if (!signature || !signature.IsMap() || !signature["rules"])
+                throw std::runtime_error("The YAML file contains no metadata rules.");
+            rulesNode = signature["rules"];
         }
-        if (!rulesNode || !rulesNode.IsMap())
+        if (!rulesNode || !rulesNode.IsMap() || rulesNode.size() == 0)
             throw std::runtime_error("The YAML file contains no metadata rules.");
 
         QSet<QString> ids;

@@ -45,12 +45,12 @@ class CollectionGraphDialog;
 class ProjectFileSystemModel;
 class ImageLayer;
 class ImageViewer;
+class MeasurementRadiusControl;
 class HistogramDock;
 class Layer;
 class LayerManager;
 class LayersDock;
 class QTableWidget;
-class QSplitter;
 class QToolButton;
 class QComboBox;
 class QDoubleSpinBox;
@@ -125,6 +125,7 @@ private slots:
     void configurePointFastPreviewLimit();
     void createMaskTiff();
     void buildMetadataRules();
+    void importHspCameraConfig();
     void validateImageMetadata();
     void validateCollectionMetadata();
     void showAboutDialog();
@@ -140,6 +141,7 @@ private:
     };
 
     void openImageAtPath(const QString &filePath);
+    void openProjectFileWithDefaultApp(const QString &filePath);
     bool loadImageIntoViewer(ImageViewer *viewer, const QString &filePath,
                              bool showWarning = true,
                              bool showProgress = true);
@@ -253,6 +255,8 @@ private:
     QComboBox *m_projectSortCombo = nullptr;
     QDoubleSpinBox *m_zoomPercentSpin = nullptr;
     QCheckBox *m_syncZoomCheck = nullptr;
+    QCheckBox *m_swipeCheck = nullptr;
+    MeasurementRadiusControl *m_measurementRadiusControl = nullptr;
     QSlider *m_maskBrushSlider = nullptr;
     QSpinBox *m_maskBrushSpin = nullptr;
     QWidget *m_viewerEmptyState = nullptr;

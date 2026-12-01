@@ -83,6 +83,7 @@ struct MeasurementCircle {
 class ImageViewer : public QGraphicsView
 {
     Q_OBJECT
+    friend class ViewerSplitter;
 
 public:
     explicit ImageViewer(QWidget *parent = nullptr);
@@ -110,6 +111,8 @@ public:
     bool canEditMeasurementSide(int side) const;
     bool setMeasurementSideLength(int side, double length);
     MeasurementCircle measurementCircumcircle() const;
+    bool canScaleMeasurement() const;
+    bool setMeasurementRadius(double radius);
     bool measurementCircleVisible() const { return m_measurementCircleVisible; }
     void setMeasurementCircleVisible(bool visible);
     double zoomPercent() const;
@@ -245,6 +248,12 @@ private:
     void setZoomCursorDirection(ZoomCursorDirection direction);
     void updateAutoBackground();
     void updateEmptyStateOverlay();
+    QList<ImageViewer*> splitViewers();
+    void setSwipeCanvas(bool enabled);
+    void setSwipeClip(const QRect &clip);
+    void placeScenePoint(const QPointF &scenePoint, const QPoint &viewportPoint);
+    QRect visibleViewportRect() const;
+    void updateActivePanelIndicatorGeometry();
 
     bool m_panModeEnabled = false;
     bool m_spacePanActive = false;
@@ -258,6 +267,8 @@ private:
         MeasurementDragTarget::None;
     bool m_pointBoxSelecting = false;
     bool m_autoFitImage = false;
+    bool m_swipeCanvas = false;
+    QRect m_swipeClip;
     bool m_pointEditEnabled = false;
     bool m_maskEditEnabled = false;
     bool m_maskPainting = false;

@@ -1,0 +1,5 @@
+schema_version: 2
+class: point_collection
+alias: "can be manually edited before run 04"
+image_frame: "img_l0"
+built_from: ["1st_bin", "img_l0"]
