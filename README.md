@@ -1,12 +1,12 @@
 # rcaiman-projects <img src="assets/branding/rcaiman-icon/7x/icon@7x.png" align="right" width="120" height="120" alt="rcaiman suite logo" />
 
-**The graphical workbench of the rcaiman suite.**
+**The graphical workbench of the [rcaiman](https://github.com/GastonMauroDiaz/rcaiman) suite.**
 
 rcaiman-projects is a desktop application for organizing and inspecting canopy
-image analysis projects. It connects RAW photographs, processed images, masks,
+image analysis projects. It connects photographs stored in raw files, processed images, masks,
 point annotations and R scripts through explicit collection relationships. Scientific 
 workflow scripts run in R or RStudio, while the workbench provides the visual 
-environment around them.
+environment around them. 
 
 ![rcaiman-projects showing the demo project with Swipe comparison, point annotations, an attribute table and a histogram](assets/screenshots/demo-workbench.png)
 
@@ -28,20 +28,6 @@ in Swipe mode.*
 - Measure distances and angles in image pixels, and use a triangle's
   circumcircle to inspect its center and radius.
 
-## The rcaiman suite
-
-- [rcaiman](https://github.com/GastonMauroDiaz/rcaiman) is the core R toolbox for
-  preprocessing and analysis of canopy photographs. It can be used independently
-  of this application.
-- [rcaiman.registry](https://github.com/GastonMauroDiaz/rcaiman.registry) provides
-  calibration helpers and manages equipment specifications.
-- [rcaiman.registry.data](https://github.com/GastonMauroDiaz/rcaiman.registry.data)
-  distributes calibration records for reuse.
-
-rcaiman-projects complements these packages with project organization, RAW
-extraction, visual inspection and interactive inputs. R is not required just to
-open the application or inspect a project. Install the R packages separately to
-run the scientific scripts.
 
 ## Validation against registry entries
 
