@@ -51,6 +51,7 @@ public:
     bool isEditableBinaryMask() const;
     bool binaryMaskNeedsImageJNormalization() const;
     bool binaryMaskEditMode() const { return m_binaryMaskEditMode; }
+    bool canEditBinaryMask() const { return m_binaryMaskEditMode && isActive(); }
     bool setBinaryMaskEditMode(bool enabled, QString *errorMessage = nullptr);
     bool cancelBinaryMaskEdit(QString *errorMessage = nullptr);
     bool paintBinaryMaskAtScenePos(const QPointF &scenePos,
@@ -85,6 +86,7 @@ public:
     void refreshRenderedImageNow();
 
 signals:
+    void renderedImageChanged();
     void binaryMaskEditModeChanged(bool enabled);
 
 private:

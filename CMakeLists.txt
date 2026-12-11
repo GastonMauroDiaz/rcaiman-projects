@@ -57,6 +57,7 @@ qt_add_executable(rcaiman_projects
     imageviewer.h imageviewer.cpp
     viewersplitter.h viewersplitter.cpp
     measurementradiuscontrol.h measurementradiuscontrol.cpp
+    navigatorwindow.h navigatorwindow.cpp
     imagelayer.h imagelayer.cpp
     layer.h layer.cpp
     layerstyle.h
@@ -267,6 +268,7 @@ if(BUILD_TESTING)
 
     add_executable(imageviewer_measurement_tests
         tests/imageviewer_measurement_tests.cpp
+        navigatorwindow.h navigatorwindow.cpp
         pointattributetablemodel.h pointattributetablemodel.cpp
         pointattributetablewindow.h pointattributetablewindow.cpp
         measurementradiuscontrol.h measurementradiuscontrol.cpp

@@ -46,6 +46,9 @@ public:
     void setSymbol(PointSymbol symbol);
     void setSelectionHalo(bool enabled, const QColor &color = QColor());
     void setLabel(const QString &text, double pointSize);
+    static void drawSymbol(QPainter *painter, const QRectF &rect, PointSymbol symbol,
+                           const QPen &pen, const QBrush &brush,
+                           bool selectionHalo, const QColor &haloColor);
 
 signals:
     void clicked(int index, Qt::KeyboardModifiers modifiers);

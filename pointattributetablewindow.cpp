@@ -25,6 +25,7 @@
 #include "pointlayer.h"
 
 #include <QAbstractItemView>
+#include <QCloseEvent>
 #include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
@@ -111,6 +112,7 @@ PointAttributeTableWindow::PointAttributeTableWindow(
     auto *invertButton = new QPushButton("Invert selection", this);
     auto *clearButton = new QPushButton("Clear selection", this);
     auto *deleteButton = new QPushButton("Delete selected", this);
+    m_deleteButton = deleteButton;
     deleteButton->setStyleSheet(
         "QPushButton { color: #8a1f1f; }"
         "QPushButton:disabled { color: #9a9a9a; }");
@@ -175,6 +177,8 @@ PointAttributeTableWindow::PointAttributeTableWindow(
             this, [this]() { scheduleTableSelectionSync(); });
 
     if (m_layer) {
+        connect(m_layer, &PointLayer::editStateChanged,
+                this, &PointAttributeTableWindow::updateCounter);
         connect(m_layer, &PointLayer::selectionChanged,
                 this, [this]() {
                     if (m_proxy)
@@ -208,6 +212,31 @@ PointAttributeTableWindow::PointAttributeTableWindow(
 
     syncSelectionFromLayer();
     updateCounter();
+}
+
+PointLayer *PointAttributeTableWindow::pointLayer() const
+{
+    return m_layer.data();
+}
+
+ImageViewer *PointAttributeTableWindow::imageViewer() const
+{
+    return m_viewer.data();
+}
+
+bool PointAttributeTableWindow::event(QEvent *event)
+{
+    const bool result = QWidget::event(event);
+    if (event->type() == QEvent::WindowActivate)
+        emit activated();
+    return result;
+}
+
+void PointAttributeTableWindow::closeEvent(QCloseEvent *event)
+{
+    QWidget::closeEvent(event);
+    if (event->isAccepted())
+        emit closing();
 }
 
 void PointAttributeTableWindow::syncSelectionFromLayer()
@@ -292,6 +321,7 @@ void PointAttributeTableWindow::updateCounter()
     const int total = m_model ? m_model->rowCount() : 0;
     m_counter->setText(
         QStringLiteral("%1 selected / %2").arg(selected).arg(total));
+    m_deleteButton->setEnabled(m_layer && m_layer->canEdit() && selected > 0);
 }
 
 void PointAttributeTableWindow::zoomToSelection()
@@ -304,7 +334,10 @@ void PointAttributeTableWindow::zoomToSelection()
 
 void PointAttributeTableWindow::deleteSelectedPoints()
 {
-    if (!m_layer || m_layer->selectedPointIndices().isEmpty())
+    if (!m_layer || !m_layer->canEdit())
+        return;
+    applyTableSelectionToLayer();
+    if (m_layer->selectedPointIndices().isEmpty())
         return;
 
     const int count = m_layer->selectedPointIndices().size();

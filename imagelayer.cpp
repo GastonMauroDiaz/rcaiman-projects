@@ -188,6 +188,7 @@ const QVector<QGraphicsItem*> &ImageLayer::buildItems(QGraphicsScene *scene)
     m_items.append(m_pixmapItem);
 
     m_itemsBuilt = true;
+    emit renderedImageChanged();
     return m_items;
 }
 
@@ -198,6 +199,11 @@ bool ImageLayer::supportsReloadFromDisk() const
 
 bool ImageLayer::reloadFromDisk(QString *errorMessage)
 {
+    if (m_binaryMaskEditMode) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("Mask layer is currently being edited.");
+        return false;
+    }
     QString loadError;
     RasterData reloaded = TiffReader::load(sourcePath(), &loadError);
     if (reloaded.isNull()) {
@@ -222,6 +228,7 @@ bool ImageLayer::reloadFromDisk(QString *errorMessage)
     if (m_pixmapItem) {
         m_pixmapItem->setPixmap(QPixmap::fromImage(image));
         applyStyleToItem();
+        emit renderedImageChanged();
     }
 
     emit dataChanged();
@@ -306,6 +313,8 @@ bool ImageLayer::setBinaryMaskEditMode(bool enabled,
         return true;
     }
 
+    if (m_binaryMaskDirty && !saveBinaryMask(errorMessage))
+        return false;
     removeBinaryMaskBackup();
     m_binaryMaskEditMode = false;
     m_binaryMaskDirty = false;
@@ -356,7 +365,7 @@ bool ImageLayer::paintBinaryMaskAtScenePos(const QPointF &scenePos,
                                            int brushSize,
                                            bool erase)
 {
-    if (!m_binaryMaskEditMode || !isEditableBinaryMask() || !m_pixmapItem)
+    if (!canEditBinaryMask() || !isEditableBinaryMask() || !m_pixmapItem)
         return false;
 
     const QPointF itemPos = m_pixmapItem->mapFromScene(scenePos);
@@ -413,7 +422,7 @@ bool ImageLayer::invertConnectedBinaryMaskRegionAtScenePos(
 {
     if (changedPixelCount)
         *changedPixelCount = 0;
-    if (!m_binaryMaskEditMode || !isEditableBinaryMask() || !m_pixmapItem) {
+    if (!canEditBinaryMask() || !isEditableBinaryMask() || !m_pixmapItem) {
         if (errorMessage)
             *errorMessage = QStringLiteral("No editable binary mask is active.");
         return false;
@@ -493,7 +502,7 @@ bool ImageLayer::invertBinaryMask(int *changedPixelCount,
 {
     if (changedPixelCount)
         *changedPixelCount = 0;
-    if (!m_binaryMaskEditMode || !isEditableBinaryMask()) {
+    if (!canEditBinaryMask() || !isEditableBinaryMask()) {
         if (errorMessage)
             *errorMessage = QStringLiteral("No editable binary mask is active.");
         return false;
@@ -823,4 +832,5 @@ void ImageLayer::refreshRenderedImage()
 
     m_pixmapItem->setPixmap(QPixmap::fromImage(image));
     applyStyleToItem();
+    emit renderedImageChanged();
 }

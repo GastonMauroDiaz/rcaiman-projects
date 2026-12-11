@@ -162,38 +162,44 @@ void PointItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
 {
     Q_UNUSED(option);
     Q_UNUSED(widget);
+    drawSymbol(painter, rect(), m_symbol, pen(), brush(),
+               m_selectionHaloEnabled, m_selectionHaloColor);
+}
 
+void PointItem::drawSymbol(QPainter *painter, const QRectF &r, PointSymbol symbol,
+                           const QPen &pen, const QBrush &brush,
+                           bool selectionHalo, const QColor &haloColor)
+{
     painter->setRenderHint(QPainter::Antialiasing, true);
-    const QRectF r = rect();
     const double symbolSize = qMin(r.width(), r.height());
 
-    if (m_symbol == PointSymbol::Circle) {
-        if (m_selectionHaloEnabled && m_selectionHaloColor.isValid()) {
+    if (symbol == PointSymbol::Circle) {
+        if (selectionHalo && haloColor.isValid()) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QBrush(m_selectionHaloColor));
+            painter->setBrush(QBrush(haloColor));
             painter->drawEllipse(r);
 
             const double inset = qMax(1.5, symbolSize * 0.16);
-            painter->setBrush(brush());
+            painter->setBrush(brush);
             painter->drawEllipse(r.adjusted(inset, inset, -inset, -inset));
             return;
         }
 
-        painter->setPen(pen());
-        painter->setBrush(brush());
+        painter->setPen(pen);
+        painter->setBrush(brush);
         painter->drawEllipse(r);
         return;
     }
 
-    QPen crossPen = pen();
+    QPen crossPen = pen;
     crossPen.setCapStyle(Qt::RoundCap);
     crossPen.setWidthF(qMax(0.25, symbolSize * 0.18));
     const QPointF center = r.center();
     const double half = symbolSize / 2.0;
     const double arm = half * 0.82;
 
-    if (m_selectionHaloEnabled && m_selectionHaloColor.isValid()) {
-        QPen haloPen(m_selectionHaloColor);
+    if (selectionHalo && haloColor.isValid()) {
+        QPen haloPen(haloColor);
         haloPen.setCapStyle(Qt::RoundCap);
         haloPen.setWidthF(qMax(crossPen.widthF() + 2.0, symbolSize * 0.34));
         painter->setPen(haloPen);

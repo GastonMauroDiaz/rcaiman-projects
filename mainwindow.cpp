@@ -26,6 +26,7 @@
 #include "imageviewer.h"
 #include "viewersplitter.h"
 #include "measurementradiuscontrol.h"
+#include "navigatorwindow.h"
 #include "layersdock.h"
 #include "layermanager.h"
 #include "layer.h"
@@ -116,6 +117,8 @@
 #include <QRadioButton>
 #include <QSizePolicy>
 #include <QSaveFile>
+#include <QScreen>
+#include <QStyle>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSet>
@@ -3052,6 +3055,10 @@ MainWindow::MainWindow(QWidget *parent)
     ui->projectToolBar->addWidget(projectToolBarSpacer);
     ui->actionPan->setToolTip(ShortcutText::panTooltip());
     ui->actionZoom->setToolTip(ShortcutText::zoomTooltip());
+    ui->actionNavigator->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ZoomFitBest,
+        style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
+    connect(ui->actionNavigator, &QAction::toggled,
+            this, &MainWindow::onNavigatorToggled);
     ui->actionMeasureDistance->setIcon(measurementIcon());
     ui->actionMeasurementCircle->setIcon(measurementCircleIcon());
     ui->actionEditPoints->setToolTip(ShortcutText::editPointsTooltip());
@@ -3557,7 +3564,9 @@ MainWindow::MainWindow(QWidget *parent)
             ui->actionSwipe, &QAction::setChecked);
     connect(ui->actionSwipe, &QAction::toggled, this, [this](bool checked) {
         auto *viewer = currentImageViewer();
-        if (auto *splitter = ViewerSplitter::forViewer(viewer))
+        if (auto *splitter = ViewerSplitter::forViewer(viewer);
+            splitter && (!checked || (splitter->canSwipe()
+                && confirmNavigatorCloseForMode("Swipe"))))
             splitter->setSwipeEnabled(checked);
         updateSyncControls(viewer);
     });
@@ -3758,6 +3767,11 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    closeAttributeTables();
+    if (m_navigatorWindow) {
+        disconnect(m_navigatorWindow, nullptr, this, nullptr);
+        delete m_navigatorWindow;
+    }
     delete ui;
 }
 
@@ -5988,6 +6002,7 @@ void MainWindow::closeAllWorkspaceTabs()
 
 void MainWindow::onLayerSelectionChanged(int index)
 {
+    const QSignalBlocker editBlocker(ui->actionEditPoints);
     if (m_currentPointLayer) {
         disconnect(m_pointLayerConnection);
         disconnect(m_pointCollectionConnection);
@@ -6226,6 +6241,7 @@ void MainWindow::onPointSelectionChanged()
 
 void MainWindow::onEditPointsToggled(bool enabled)
 {
+    const QSignalBlocker editBlocker(ui->actionEditPoints);
     ImageViewer *viewer = currentImageViewer();
     if (!viewer)
         return;
@@ -6435,6 +6451,7 @@ void MainWindow::onWorkspaceTabChanged(int index)
 
 void MainWindow::onActiveViewerChanged(ImageViewer *viewer)
 {
+    const QSignalBlocker editBlocker(ui->actionEditPoints);
     updateActiveViewerIndicators();
     updateSyncControls(viewer);
     updateCoordinateStatus(CursorCoordinateInfo{});
@@ -6549,6 +6566,8 @@ void MainWindow::openAttributeTable(PointLayer *layer)
     }
 
     if (auto existing = m_attributeTables.value(layer)) {
+        m_navigatorAttributeTable = existing;
+        updateNavigatorPointLayer();
         existing->showNormal();
         existing->raise();
         existing->activateWindow();
@@ -6561,10 +6580,23 @@ void MainWindow::openAttributeTable(PointLayer *layer)
 
     auto *window = new PointAttributeTableWindow(layer, viewer, this);
     m_attributeTables.insert(layer, window);
+    connect(window, &PointAttributeTableWindow::activated, this, [this, window]() {
+        m_navigatorAttributeTable = window;
+        updateNavigatorPointLayer();
+    });
+    connect(window, &PointAttributeTableWindow::closing, this, [this, window]() {
+        if (m_navigatorAttributeTable == window) {
+            m_navigatorAttributeTable.clear();
+            updateNavigatorPointLayer();
+        }
+    });
     connect(window, &QObject::destroyed, this, [this, layer]() {
         m_attributeTables.remove(layer);
+        updateNavigatorPointLayer();
     });
     window->show();
+    m_navigatorAttributeTable = window;
+    updateNavigatorPointLayer();
     window->raise();
     window->activateWindow();
 }
@@ -6582,6 +6614,81 @@ void MainWindow::closeAttributeTables()
         rawWindow->close();
         delete rawWindow;
     }
+    m_navigatorAttributeTable.clear();
+    updateNavigatorPointLayer();
+}
+
+void MainWindow::updateNavigatorPointLayer()
+{
+    if (!m_navigatorWindow)
+        return;
+    const auto *table = m_navigatorAttributeTable.data();
+    m_navigatorWindow->setPointLayer(table && !table->isHidden()
+        && table->imageViewer() == currentImageViewer() ? table->pointLayer() : nullptr);
+}
+
+void MainWindow::onNavigatorToggled(bool)
+{
+    updateNavigator(currentImageViewer());
+}
+
+void MainWindow::updateNavigator(ImageViewer *viewer)
+{
+    auto *splitter = ViewerSplitter::forViewer(viewer);
+    const bool available = !splitter
+        || (splitter->count() <= 1 && !splitter->swipeEnabled());
+    ui->actionNavigator->setEnabled(available);
+    ui->actionNavigator->setToolTip(available
+        ? QStringLiteral("Show the reference image and visible area.")
+        : QStringLiteral("Navigator is not available in Split or Swipe mode."));
+    if (!available && ui->actionNavigator->isChecked())
+        ui->actionNavigator->setChecked(false);
+
+    if (!ui->actionNavigator->isChecked()) {
+        if (m_navigatorWindow) {
+            m_navigatorWindow->hide();
+            m_navigatorWindow->setViewer(nullptr);
+        }
+        return;
+    }
+    if (!m_navigatorWindow) {
+        m_navigatorWindow = new NavigatorWindow(this);
+        connect(m_navigatorWindow, &NavigatorWindow::closed,
+                this, [this]() { ui->actionNavigator->setChecked(false); });
+        QPoint position = mapToGlobal(QPoint(qMax(0, width() - 350), 110));
+        if (screen()) {
+            const QRect area = screen()->availableGeometry();
+            position.setX(qBound(area.left(), position.x(),
+                qMax(area.left(), area.right() - m_navigatorWindow->width() - 10)));
+            position.setY(qBound(area.top(), position.y(),
+                qMax(area.top(), area.bottom() - m_navigatorWindow->height() - 40)));
+        }
+        m_navigatorWindow->move(position);
+    }
+    m_navigatorWindow->setViewer(viewer);
+    updateNavigatorPointLayer();
+    if (!m_navigatorWindow->isVisible())
+        m_navigatorWindow->show();
+}
+
+bool MainWindow::confirmNavigatorCloseForMode(const QString &mode)
+{
+    if (!ui->actionNavigator->isChecked())
+        return true;
+    QMessageBox question(this);
+    question.setWindowTitle("Navigator");
+    question.setIcon(QMessageBox::Question);
+    question.setText(QStringLiteral(
+        "Navigator is not available in %1 mode. Close Navigator and enable %1?").arg(mode));
+    auto *proceed = question.addButton("Continue", QMessageBox::AcceptRole);
+    auto *cancel = question.addButton(QMessageBox::Cancel);
+    question.setDefaultButton(cancel);
+    question.setEscapeButton(cancel);
+    question.exec();
+    if (question.clickedButton() != proceed)
+        return false;
+    ui->actionNavigator->setChecked(false);
+    return true;
 }
 
 void MainWindow::splitViewer()
@@ -6592,6 +6699,8 @@ void MainWindow::splitViewer()
 
     auto *splitter = ViewerSplitter::forViewer(viewer);
     if (!splitter)
+        return;
+    if (!confirmNavigatorCloseForMode("Split"))
         return;
 
     auto *newViewer = new ImageViewer(this);
@@ -6954,6 +7063,7 @@ void MainWindow::updateActiveViewerIndicators()
 
 void MainWindow::updateSyncControls(ImageViewer *viewer)
 {
+    updateNavigator(viewer);
     auto *splitter = ViewerSplitter::forViewer(viewer);
     const bool hasSplitSiblings = splitter && splitter->count() > 1;
     const bool syncEnabled = ui->actionSyncSplitViews->isChecked();

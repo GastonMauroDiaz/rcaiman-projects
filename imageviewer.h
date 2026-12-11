@@ -92,6 +92,11 @@ public:
     void fitLoadedImage();
     QPointF viewCenter() const;
     QTransform viewTransform() const { return transform(); }
+    QPolygonF visibleReferenceImagePolygon() const;
+    bool canPanReferenceImage() const;
+    bool canZoomReferenceImage() const;
+    bool panToReferenceImagePoint(const QPointF &position);
+    bool zoomReferenceImageAtCenter(double percent, const QPointF &center);
     void restoreView(const QTransform &transform, const QPointF &center);
     void zoomToPointIndices(PointLayer *layer, const QSet<int> &indices);
     void setPanModeEnabled(bool enabled);
@@ -120,10 +125,10 @@ public:
     void setActivePanelIndicator(bool active);
 
     void setPointEditEnabled(bool enabled);
-    bool pointEditEnabled() const { return m_pointEditEnabled; }
-    PointLayer *editingPointLayer() const { return m_editingPointLayer; }
+    bool pointEditEnabled() const;
+    PointLayer *editingPointLayer() const;
     bool setMaskEditEnabled(bool enabled, QString *errorMessage = nullptr);
-    bool maskEditEnabled() const { return m_maskEditEnabled; }
+    bool maskEditEnabled() const;
     ImageLayer *editingMaskLayer() const;
     bool cancelMaskEdit(QString *errorMessage = nullptr);
     void setMaskBrushSize(int size);
@@ -139,6 +144,7 @@ public:
     void setPrimarySourcePath(const QString &path);
 
 signals:
+    void viewChanged();
     void pixelInfoChanged(const PixelInfo &info);
     void cursorCoordinateInfoChanged(const CursorCoordinateInfo &info);
     void coordinateReferenceImagesChanged();
@@ -238,6 +244,7 @@ private:
     bool paintMaskStrokeToViewportPos(const QPoint &pos, bool erase);
     bool paintMaskLineToViewportPos(const QPoint &pos, bool erase);
     void finishMaskStroke();
+    void resetMaskInteraction();
     void syncTransformToSiblings();
     void emitZoomPercentChanged();
     void emitCursorCoordinateInfo(const QPoint &viewportPos);
@@ -269,8 +276,6 @@ private:
     bool m_autoFitImage = false;
     bool m_swipeCanvas = false;
     QRect m_swipeClip;
-    bool m_pointEditEnabled = false;
-    bool m_maskEditEnabled = false;
     bool m_maskPainting = false;
     bool m_maskPaintingErase = false;
     bool m_hasLastMaskPaintScenePos = false;
@@ -290,8 +295,7 @@ private:
     ImageLayer *m_imageLayer = nullptr;
     QPointer<ImageLayer> m_coordinateReferenceImage;
     QString m_primarySourcePath;
-    QPointer<PointLayer> m_editingPointLayer;
-    QPointer<ImageLayer> m_editingMaskLayer;
+    QPointer<ImageLayer> m_maskStrokeLayer;
     QPointF m_lastMaskPaintScenePos;
     QPointF m_maskLineAnchorScenePos;
     QPoint m_zoomDragLastPos;

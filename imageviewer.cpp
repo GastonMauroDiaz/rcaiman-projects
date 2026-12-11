@@ -160,8 +160,8 @@ QCursor zoomCursor(ZoomCursorDirection direction)
 bool belongsToPointItem(QGraphicsItem *item)
 {
     for (QGraphicsItem *current = item; current; current = current->parentItem()) {
-        if (dynamic_cast<PointItem*>(current))
-            return true;
+        if (auto *point = dynamic_cast<PointItem*>(current))
+            return point->acceptedMouseButtons().testFlag(Qt::LeftButton);
     }
     return false;
 }
@@ -229,7 +229,15 @@ ImageViewer::ImageViewer(QWidget *parent)
     connect(m_layerManager, &LayerManager::layersChanged, this, [this]() {
         m_imageLayer = nullptr;
         for (int i = 0; i < m_layerManager->layerCount(); ++i) {
+            if (auto *points = qobject_cast<PointLayer*>(m_layerManager->layerAt(i))) {
+                connect(points, &PointLayer::editStateChanged,
+                        this, &ImageViewer::updateDragMode, Qt::UniqueConnection);
+                connect(points, &PointLayer::collectionChanged,
+                        this, &ImageViewer::updateDragMode, Qt::UniqueConnection);
+            }
             if (auto *img = qobject_cast<ImageLayer*>(m_layerManager->layerAt(i))) {
+                connect(img, &ImageLayer::binaryMaskEditModeChanged,
+                        this, &ImageViewer::updateDragMode, Qt::UniqueConnection);
                 if (!m_imageLayer)
                     m_imageLayer = img;
                 connect(img, &Layer::styleChanged,
@@ -250,7 +258,7 @@ ImageViewer::ImageViewer(QWidget *parent)
             emitCursorCoordinateInfo(m_lastMousePos);
         setPointItemsInteractionBlocked(
             panInteractionActive() || zoomInteractionActive()
-            || m_measureDistanceEnabled || m_maskEditEnabled);
+            || m_measureDistanceEnabled || maskEditEnabled());
         if (m_layerManager->layerCount() == 0
             && m_measureDistanceEnabled) {
             setMeasureDistanceEnabled(false);
@@ -395,6 +403,69 @@ void ImageViewer::setPrimarySourcePath(const QString &path)
 QPointF ImageViewer::viewCenter() const
 {
     return mapToScene(visibleViewportRect().center());
+}
+
+QPolygonF ImageViewer::visibleReferenceImagePolygon() const
+{
+    ImageLayer *reference = coordinateReferenceImage();
+    auto *item = reference ? reference->pixmapItem() : nullptr;
+    if (!item)
+        return {};
+    QPolygonF polygon = item->mapFromScene(mapToScene(viewport()->rect()));
+    polygon.translate(-item->boundingRect().topLeft());
+    return polygon;
+}
+
+bool ImageViewer::canPanReferenceImage() const
+{
+    return canZoomReferenceImage()
+        && (horizontalScrollBar()->maximum() > horizontalScrollBar()->minimum()
+            || verticalScrollBar()->maximum() > verticalScrollBar()->minimum());
+}
+
+bool ImageViewer::canZoomReferenceImage() const
+{
+    const auto *splitter = ViewerSplitter::forViewer(this);
+    const auto *reference = coordinateReferenceImage();
+    return !m_swipeCanvas && (!splitter || splitter->count() <= 1)
+        && reference && reference->pixmapItem();
+}
+
+bool ImageViewer::zoomReferenceImageAtCenter(double percent, const QPointF &center)
+{
+    if (!canZoomReferenceImage() || !std::isfinite(percent)
+        || !std::isfinite(center.x()) || !std::isfinite(center.y()))
+        return false;
+
+    const QRectF bounds = sceneRect();
+    const qreal tolerance = 1.0 / (zoomPercent() / 100.0);
+    double minimumScale = 0.01;
+    const auto constrain = [&](double position, double low, double high, int pixels) {
+        if (std::abs(position - (low + high) / 2) <= tolerance)
+            return;
+        const double distance = qMin(position - low, high - position);
+        if (distance > 0)
+            minimumScale = qMax(minimumScale, pixels / 2.0 / distance);
+    };
+    // Stop zooming out before normal scroll limits would displace the fixed center.
+    constrain(center.x(), bounds.left(), bounds.right(), viewport()->width());
+    constrain(center.y(), bounds.top(), bounds.bottom(), viewport()->height());
+    setZoomPercent(qBound(qMin(6400.0, minimumScale * 100.0), percent, 6400.0));
+    centerOn(center);
+    emit viewChanged();
+    return true;
+}
+
+bool ImageViewer::panToReferenceImagePoint(const QPointF &position)
+{
+    if (!canPanReferenceImage() || !std::isfinite(position.x()) || !std::isfinite(position.y()))
+        return false;
+    const auto *item = coordinateReferenceImage()->pixmapItem();
+    const QPointF center = item->mapToScene(position + item->boundingRect().topLeft());
+    m_autoFitImage = false;
+    centerOn(center);
+    emit viewChanged();
+    return true;
 }
 
 QRect ImageViewer::visibleViewportRect() const
@@ -1151,20 +1222,10 @@ void ImageViewer::commitMeasurementEditor()
 
 void ImageViewer::setPointEditEnabled(bool enabled)
 {
-    if (enabled && m_maskEditEnabled)
-        setMaskEditEnabled(false);
-
-    if (enabled) {
-        if (!m_editingPointLayer && m_layerManager) {
-            Layer *active = m_layerManager->activeLayer();
-            m_editingPointLayer = qobject_cast<PointLayer*>(active);
-        }
-
-        if (!m_editingPointLayer)
-            enabled = false;
-
-        if (enabled && m_editingPointLayer
-            && m_editingPointLayer->usesAggregateRendering()) {
+    auto *pointLayer = m_layerManager
+        ? qobject_cast<PointLayer*>(m_layerManager->activeLayer()) : nullptr;
+    if (pointLayer) {
+        if (enabled && pointLayer->usesAggregateRendering()) {
             QMessageBox::information(
                 this,
                 "Edit Points",
@@ -1174,68 +1235,44 @@ void ImageViewer::setPointEditEnabled(bool enabled)
                     "Interactive point editing is disabled for dense point "
                     "layers to keep pan and zoom responsive.\n\n"
                     "Current fast preview limit: %2 points.")
-                    .arg(m_editingPointLayer->collection().recordCount())
-                    .arg(m_editingPointLayer->fastPreviewLimit()));
-            enabled = false;
+                    .arg(pointLayer->collection().recordCount())
+                    .arg(pointLayer->fastPreviewLimit()));
+            return;
         }
+        pointLayer->setEditMode(enabled);
     }
-
-    m_pointEditEnabled = enabled;
     updateDragMode();
+}
 
-    if (m_editingPointLayer) {
-        m_editingPointLayer->setEditMode(enabled);
-        if (!enabled)
-            m_editingPointLayer.clear();
-    }
+PointLayer *ImageViewer::editingPointLayer() const
+{
+    auto *pointLayer = m_layerManager
+        ? qobject_cast<PointLayer*>(m_layerManager->activeLayer()) : nullptr;
+    return pointLayer && pointLayer->canEdit() ? pointLayer : nullptr;
+}
+
+bool ImageViewer::pointEditEnabled() const
+{
+    return editingPointLayer() != nullptr;
 }
 
 bool ImageViewer::setMaskEditEnabled(bool enabled, QString *errorMessage)
 {
-    if (m_maskEditEnabled == enabled)
-        return true;
-
-    if (enabled) {
-        if (m_pointEditEnabled)
-            setPointEditEnabled(false);
-
-        Layer *active = m_layerManager ? m_layerManager->activeLayer() : nullptr;
-        auto *maskLayer = qobject_cast<ImageLayer*>(active);
-        if (!maskLayer) {
-            if (errorMessage)
-                *errorMessage = QStringLiteral("The active layer is not an image layer.");
-            return false;
-        }
-
-        if (!maskLayer->setBinaryMaskEditMode(true, errorMessage))
-            return false;
-
-        m_editingMaskLayer = maskLayer;
-        m_maskEditEnabled = true;
-        m_maskPainting = false;
-        m_hasLastMaskPaintScenePos = false;
-        m_hasMaskLineAnchorScenePos = false;
-        setMaskBrushSize(m_maskBrushSize);
-        updateDragMode();
-        viewport()->update();
-        return true;
+    Layer *active = m_layerManager ? m_layerManager->activeLayer() : nullptr;
+    auto *maskLayer = qobject_cast<ImageLayer*>(active);
+    if (!maskLayer) {
+        if (enabled && errorMessage)
+            *errorMessage = QStringLiteral("The active layer is not an image layer.");
+        return !enabled;
     }
-
-    if (m_maskPainting)
+    if (maskLayer->binaryMaskEditMode() == enabled)
+        return true;
+    if (!enabled)
         finishMaskStroke();
-
-    if (m_editingMaskLayer
-        && !m_editingMaskLayer->setBinaryMaskEditMode(false, errorMessage)) {
+    if (!maskLayer->setBinaryMaskEditMode(enabled, errorMessage))
         return false;
-    }
-
-    m_maskPainting = false;
-    m_maskPaintingErase = false;
-    m_hasLastMaskPaintScenePos = false;
-    m_hasMaskLineAnchorScenePos = false;
-    m_maskBrushPreviewVisible = false;
-    m_maskEditEnabled = false;
-    m_editingMaskLayer.clear();
+    resetMaskInteraction();
+    setMaskBrushSize(m_maskBrushSize);
     updateDragMode();
     viewport()->update();
     return true;
@@ -1243,27 +1280,29 @@ bool ImageViewer::setMaskEditEnabled(bool enabled, QString *errorMessage)
 
 ImageLayer *ImageViewer::editingMaskLayer() const
 {
-    return m_editingMaskLayer;
+    auto *maskLayer = m_layerManager
+        ? qobject_cast<ImageLayer*>(m_layerManager->activeLayer()) : nullptr;
+    return maskLayer && maskLayer->canEditBinaryMask() ? maskLayer : nullptr;
+}
+
+bool ImageViewer::maskEditEnabled() const
+{
+    return editingMaskLayer() != nullptr;
 }
 
 bool ImageViewer::cancelMaskEdit(QString *errorMessage)
 {
-    if (!m_editingMaskLayer) {
+    auto *maskLayer = editingMaskLayer();
+    if (!maskLayer) {
         if (errorMessage)
             *errorMessage = QStringLiteral("No mask layer is being edited.");
         return false;
     }
 
-    m_maskPainting = false;
-    m_maskPaintingErase = false;
-    m_hasLastMaskPaintScenePos = false;
-    m_hasMaskLineAnchorScenePos = false;
-    m_maskBrushPreviewVisible = false;
-    if (!m_editingMaskLayer->cancelBinaryMaskEdit(errorMessage))
+    resetMaskInteraction();
+    if (!maskLayer->cancelBinaryMaskEdit(errorMessage))
         return false;
 
-    m_maskEditEnabled = false;
-    m_editingMaskLayer.clear();
     updateDragMode();
     viewport()->update();
     return true;
@@ -1281,9 +1320,10 @@ void ImageViewer::setMaskBrushSize(int size)
 
 int ImageViewer::maskBrushMaximum() const
 {
-    if (!m_editingMaskLayer || m_editingMaskLayer->rasterData().isNull())
+    auto *maskLayer = editingMaskLayer();
+    if (!maskLayer || maskLayer->rasterData().isNull())
         return 200;
-    const RasterData &data = m_editingMaskLayer->rasterData();
+    const RasterData &data = maskLayer->rasterData();
     return qMax(1, qMax(data.width(), data.height()));
 }
 
@@ -1327,6 +1367,7 @@ void ImageViewer::resizeEvent(QResizeEvent *event)
     updateEmptyStateOverlay();
     if (m_autoFitImage && !m_swipeCanvas)
         fitImageToView();
+    emit viewChanged();
 }
 
 void ImageViewer::hideEvent(QHideEvent *event)
@@ -1440,8 +1481,7 @@ void ImageViewer::drawForeground(QPainter *painter, const QRectF &rect)
     }
 
     if (!m_maskBrushPreviewVisible
-        || !m_maskEditEnabled
-        || !m_editingMaskLayer
+        || !maskEditEnabled()
         || m_measureDistanceEnabled
         || panInteractionActive()
         || zoomInteractionActive()) {
@@ -1518,16 +1558,16 @@ void ImageViewer::updateDragMode()
     setDragMode(shouldPan ? QGraphicsView::ScrollHandDrag : QGraphicsView::NoDrag);
     setPointItemsInteractionBlocked(
         shouldPan || zoomInteractionActive()
-        || m_measureDistanceEnabled || m_maskEditEnabled);
+        || m_measureDistanceEnabled || maskEditEnabled());
     if (shouldPan) {
         viewport()->setCursor(Qt::OpenHandCursor);
     } else if (zoomInteractionActive()) {
         viewport()->setCursor(zoomCursor(m_zoomCursorDirection));
     } else if (m_measureDistanceEnabled) {
         viewport()->setCursor(Qt::CrossCursor);
-    } else if (m_maskEditEnabled) {
+    } else if (maskEditEnabled()) {
         viewport()->setCursor(Qt::CrossCursor);
-    } else if (m_pointEditEnabled) {
+    } else if (pointEditEnabled()) {
         viewport()->setCursor(editPointsCursor());
     } else {
         viewport()->setCursor(Qt::ArrowCursor);
@@ -1776,7 +1816,7 @@ bool ImageViewer::handleZoomShortcutKeyEvent(QEvent *event)
 
 bool ImageViewer::handleMaskBrushSizeKeyEvent(QKeyEvent *event)
 {
-    if (!m_maskEditEnabled
+    if (!maskEditEnabled()
         || (event->type() != QEvent::KeyPress
             && event->type() != QEvent::KeyRelease)) {
         return false;
@@ -1825,15 +1865,20 @@ void ImageViewer::setPointItemsInteractionBlocked(bool blocked)
     if (!m_scene)
         return;
 
-    for (QGraphicsItem *item : m_scene->items()) {
-        auto *pointItem = dynamic_cast<PointItem*>(item);
-        if (!pointItem)
+    for (int i = 0; i < m_layerManager->layerCount(); ++i) {
+        auto *layer = qobject_cast<PointLayer*>(m_layerManager->layerAt(i));
+        if (!layer)
             continue;
-
-        pointItem->setAcceptedMouseButtons(blocked ? Qt::NoButton : Qt::AllButtons);
-        pointItem->setAcceptHoverEvents(!blocked);
-        if (blocked)
-            pointItem->unsetCursor();
+        const bool enabled = !blocked && layer->isActive();
+        for (QGraphicsItem *item : layer->m_items) {
+            auto *pointItem = dynamic_cast<PointItem*>(item);
+            if (!pointItem)
+                continue;
+            pointItem->setAcceptedMouseButtons(enabled ? Qt::AllButtons : Qt::NoButton);
+            pointItem->setAcceptHoverEvents(enabled);
+            if (!enabled)
+                pointItem->unsetCursor();
+        }
     }
 }
 
@@ -1881,7 +1926,7 @@ void ImageViewer::mousePressEvent(QMouseEvent *event)
         return;
     }
 
-    if (m_maskEditEnabled
+    if (maskEditEnabled()
         && !panInteractionActive()
         && !zoomInteractionActive()
         && event->button() == Qt::LeftButton) {
@@ -1908,7 +1953,7 @@ void ImageViewer::mousePressEvent(QMouseEvent *event)
 
     if (!panInteractionActive()
         && !zoomInteractionActive()
-        && !m_maskEditEnabled
+        && !maskEditEnabled()
         && event->button() == Qt::LeftButton
         && event->modifiers().testFlag(Qt::ControlModifier)) {
         if (!containsPointItem(items(event->pos()))
@@ -1919,12 +1964,12 @@ void ImageViewer::mousePressEvent(QMouseEvent *event)
         }
     }
 
-    if (m_pointEditEnabled && !panInteractionActive() && event->button() == Qt::LeftButton) {
+    if (pointEditEnabled() && !panInteractionActive() && event->button() == Qt::LeftButton) {
         const QPointF scenePos = mapToScene(event->pos());
         const bool isPointItem = containsPointItem(items(event->pos()));
         if (!isPointItem) {
-            if (m_editingPointLayer) {
-                m_editingPointLayer->addPoint(scenePos.x(), scenePos.y());
+            if (auto *layer = editingPointLayer()) {
+                layer->addPoint(scenePos.x(), scenePos.y());
                 event->accept();
                 return;
             }
@@ -1967,15 +2012,14 @@ void ImageViewer::mouseDoubleClickEvent(QMouseEvent *event)
         return;
     }
 
-    if (m_maskEditEnabled
-        && m_editingMaskLayer
+    if (auto *maskLayer = editingMaskLayer(); maskLayer
         && !panInteractionActive()
         && !zoomInteractionActive()
         && event->button() == Qt::LeftButton
         && event->modifiers().testFlag(Qt::ControlModifier)) {
         int changedPixels = 0;
         QString errorMessage;
-        if (!m_editingMaskLayer->invertConnectedBinaryMaskRegionAtScenePos(
+        if (!maskLayer->invertConnectedBinaryMaskRegionAtScenePos(
                 mapToScene(event->pos()), &changedPixels, &errorMessage)) {
             if (!errorMessage.isEmpty()) {
                 QMessageBox::warning(
@@ -1985,7 +2029,7 @@ void ImageViewer::mouseDoubleClickEvent(QMouseEvent *event)
             return;
         }
 
-        if (!m_editingMaskLayer->saveBinaryMask(&errorMessage)) {
+        if (!maskLayer->saveBinaryMask(&errorMessage)) {
             QMessageBox::warning(
                 this, "Edit mask",
                 errorMessage.isEmpty()
@@ -2047,30 +2091,35 @@ void ImageViewer::emitZoomPercentChanged()
 {
     closeMeasurementEditor();
     emit zoomPercentChanged(zoomPercent());
+    emit viewChanged();
 }
 
 bool ImageViewer::paintMaskAtViewportPos(const QPoint &pos, bool erase)
 {
-    if (!m_maskEditEnabled || !m_editingMaskLayer)
+    auto *maskLayer = editingMaskLayer();
+    if (!maskLayer)
         return false;
 
+    m_maskStrokeLayer = maskLayer;
     const QPointF scenePos = mapToScene(pos);
     m_lastMaskPaintScenePos = scenePos;
     m_hasLastMaskPaintScenePos = true;
-    return m_editingMaskLayer->paintBinaryMaskAtScenePos(
+    return maskLayer->paintBinaryMaskAtScenePos(
         scenePos, m_maskBrushSize, erase);
 }
 
 bool ImageViewer::paintMaskStrokeToViewportPos(const QPoint &pos, bool erase)
 {
-    if (!m_maskEditEnabled || !m_editingMaskLayer)
+    auto *maskLayer = editingMaskLayer();
+    if (!maskLayer)
         return false;
 
+    m_maskStrokeLayer = maskLayer;
     const QPointF scenePos = mapToScene(pos);
     if (!m_hasLastMaskPaintScenePos) {
         m_lastMaskPaintScenePos = scenePos;
         m_hasLastMaskPaintScenePos = true;
-        return m_editingMaskLayer->paintBinaryMaskAtScenePos(
+        return maskLayer->paintBinaryMaskAtScenePos(
             scenePos, m_maskBrushSize, erase);
     }
 
@@ -2083,7 +2132,7 @@ bool ImageViewer::paintMaskStrokeToViewportPos(const QPoint &pos, bool erase)
         const double t = static_cast<double>(step) / steps;
         const QPointF interpolated =
             m_lastMaskPaintScenePos + delta * t;
-        changed |= m_editingMaskLayer->paintBinaryMaskAtScenePos(
+        changed |= maskLayer->paintBinaryMaskAtScenePos(
             interpolated, m_maskBrushSize, erase);
     }
 
@@ -2093,7 +2142,7 @@ bool ImageViewer::paintMaskStrokeToViewportPos(const QPoint &pos, bool erase)
 
 bool ImageViewer::paintMaskLineToViewportPos(const QPoint &pos, bool erase)
 {
-    if (!m_maskEditEnabled || !m_editingMaskLayer)
+    if (!maskEditEnabled())
         return false;
 
     const QPointF scenePos = mapToScene(pos);
@@ -2122,17 +2171,32 @@ void ImageViewer::finishMaskStroke()
         m_hasMaskLineAnchorScenePos = true;
     }
     m_hasLastMaskPaintScenePos = false;
-    if (!m_editingMaskLayer)
+    // Selection may have changed since the stroke started. Save its own layer.
+    auto *maskLayer = m_maskStrokeLayer.data();
+    m_maskStrokeLayer.clear();
+    if (!maskLayer || !maskLayer->binaryMaskEditMode())
         return;
 
     QString errorMessage;
-    if (!m_editingMaskLayer->saveBinaryMask(&errorMessage)) {
+    if (!maskLayer->saveBinaryMask(&errorMessage)) {
         QMessageBox::warning(
             this, "Edit mask",
             errorMessage.isEmpty()
                 ? QStringLiteral("Could not save mask changes.")
                 : errorMessage);
     }
+}
+
+void ImageViewer::resetMaskInteraction()
+{
+    m_maskPainting = false;
+    m_maskPaintingErase = false;
+    m_hasLastMaskPaintScenePos = false;
+    m_hasMaskLineAnchorScenePos = false;
+    m_maskBrushPreviewVisible = false;
+    m_maskBrushRepeatDirection = 0;
+    m_maskBrushRepeatCount = 0;
+    m_maskStrokeLayer.clear();
 }
 
 void ImageViewer::emitCursorCoordinateInfo(const QPoint &viewportPos)
@@ -2178,8 +2242,7 @@ void ImageViewer::mouseMoveEvent(QMouseEvent *event)
     emitCursorCoordinateInfo(event->pos());
     const bool brushPreviewWasVisible = m_maskBrushPreviewVisible;
     m_maskBrushPreviewVisible =
-        m_maskEditEnabled
-        && m_editingMaskLayer
+        maskEditEnabled()
         && viewport()->rect().contains(event->pos());
     if (m_maskBrushPreviewVisible || brushPreviewWasVisible)
         viewport()->update();
@@ -2294,12 +2357,6 @@ void ImageViewer::mouseReleaseEvent(QMouseEvent *event)
 
 PointLayer *ImageViewer::boxSelectionPointLayer() const
 {
-    if (m_pointEditEnabled && m_editingPointLayer) {
-        if (m_editingPointLayer->usesAggregateRendering())
-            return nullptr;
-        return m_editingPointLayer;
-    }
-
     Layer *active = m_layerManager ? m_layerManager->activeLayer() : nullptr;
     auto *pointLayer = qobject_cast<PointLayer*>(active);
     if (pointLayer && pointLayer->usesAggregateRendering())
@@ -2522,6 +2579,7 @@ void ImageViewer::scrollContentsBy(int dx, int dy)
 {
     closeMeasurementEditor();
     QGraphicsView::scrollContentsBy(dx, dy);
+    emit viewChanged();
 
     // Viewport-positioned labels cannot reuse the pixels copied by scrolling.
     if (m_measurementVisible)
@@ -2558,6 +2616,11 @@ QList<ImageViewer*> ImageViewer::splitViewers()
 
 void ImageViewer::onActiveLayerChanged(Layer *layer)
 {
+    finishMaskStroke();
+    resetMaskInteraction();
+    setMaskBrushSize(m_maskBrushSize);
+    updateDragMode();
+    viewport()->update();
     if (auto *activeImageLayer = qobject_cast<ImageLayer*>(layer)) {
         m_imageLayer = activeImageLayer;
     } else if (!m_imageLayer && m_layerManager) {

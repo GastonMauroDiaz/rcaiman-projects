@@ -414,7 +414,13 @@ void LayersDock::updateList()
         item->setData(Qt::UserRole, i);
         m_listWidget->addItem(item);
 
-        if (qobject_cast<PointLayer*>(layer)) {
+        if (auto *points = qobject_cast<PointLayer*>(layer)) {
+            QFont font = item->font();
+            font.setItalic(points->editMode());
+            item->setFont(font);
+            connect(points, &PointLayer::editStateChanged,
+                    this, &LayersDock::onLayerStyleChanged,
+                    Qt::UniqueConnection);
             connect(layer, &Layer::styleChanged,
                     this, &LayersDock::onLayerStyleChanged,
                     Qt::UniqueConnection);
@@ -422,6 +428,14 @@ void LayersDock::updateList()
                     &PointLayer::collectionChanged,
                     this,
                     &LayersDock::onLayerStyleChanged,
+                    Qt::UniqueConnection);
+        }
+        if (auto *image = qobject_cast<ImageLayer*>(layer)) {
+            QFont font = item->font();
+            font.setItalic(image->binaryMaskEditMode());
+            item->setFont(font);
+            connect(image, &ImageLayer::binaryMaskEditModeChanged,
+                    this, &LayersDock::onLayerStyleChanged,
                     Qt::UniqueConnection);
         }
         connect(layer, &Layer::visibilityChanged,
@@ -635,6 +649,12 @@ void LayersDock::updateLayerListItem(int index)
     item->setText(layerDisplayName(layer));
     item->setIcon(pointLayerIcon(layer));
     item->setToolTip(layerToolTip(layer));
+    QFont font = item->font();
+    const auto *points = qobject_cast<PointLayer*>(layer);
+    const auto *image = qobject_cast<ImageLayer*>(layer);
+    font.setItalic((points && points->editMode())
+                   || (image && image->binaryMaskEditMode()));
+    item->setFont(font);
 }
 
 QIcon LayersDock::pointLayerIcon(const Layer *layer) const

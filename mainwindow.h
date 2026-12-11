@@ -46,6 +46,7 @@ class ProjectFileSystemModel;
 class ImageLayer;
 class ImageViewer;
 class MeasurementRadiusControl;
+class NavigatorWindow;
 class HistogramDock;
 class Layer;
 class LayerManager;
@@ -115,6 +116,7 @@ private slots:
     void onPointSelectionChanged();
     void onProjectTreeItemClicked(const QModelIndex &index);
     void splitViewer();
+    void onNavigatorToggled(bool checked);
     void resetWindowLayout();
     void onSyncSplitViewsToggled(bool checked);
     void onSyncSplitZoomToggled(bool checked);
@@ -185,6 +187,9 @@ private:
     void configureViewer(ImageViewer *viewer);
     void updateActiveViewerIndicators();
     void updateSyncControls(ImageViewer *viewer);
+    void updateNavigator(ImageViewer *viewer);
+    void updateNavigatorPointLayer();
+    bool confirmNavigatorCloseForMode(const QString &mode);
     void closeOtherWorkspaceTabs(int preservedIndex);
     void closeAllWorkspaceTabs();
     void createProjectFolder();
@@ -257,6 +262,7 @@ private:
     QCheckBox *m_syncZoomCheck = nullptr;
     QCheckBox *m_swipeCheck = nullptr;
     MeasurementRadiusControl *m_measurementRadiusControl = nullptr;
+    NavigatorWindow *m_navigatorWindow = nullptr;
     QSlider *m_maskBrushSlider = nullptr;
     QSpinBox *m_maskBrushSpin = nullptr;
     QWidget *m_viewerEmptyState = nullptr;
@@ -278,6 +284,7 @@ private:
     QPointer<ImageViewer> m_activeViewer;
     QPointer<CollectionGraphDialog> m_collectionGraphDialog;
     QHash<PointLayer*, QPointer<PointAttributeTableWindow>> m_attributeTables;
+    QPointer<PointAttributeTableWindow> m_navigatorAttributeTable;
     QMetaObject::Connection m_histogramStyleConnection;
     QMetaObject::Connection m_histogramDataConnection;
     QMetaObject::Connection m_histogramMaskEditConnection;

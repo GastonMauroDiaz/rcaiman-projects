@@ -352,7 +352,7 @@ bool PointLayer::rebuildItems(QGraphicsScene *scene, bool allowCancel)
         const PointRecord &rec = points[i];
 
         auto *pointItem = new PointItem(i);
-        pointItem->setMovable(m_editMode);  // only movable in edit mode
+        pointItem->setMovable(canEdit());
 
         // Always connect clicked
         connect(pointItem, &PointItem::clicked,
@@ -401,6 +401,7 @@ bool PointLayer::rebuildItems(QGraphicsScene *scene, bool allowCancel)
         item->setZValue(zOrder());
         item->setVisible(isVisible());
     }
+    updateItemInteraction();
     qDebug() << "PointLayer: built" << m_items.size() << "points (editMode=" << m_editMode << ")";
     return true;
 }
@@ -461,6 +462,19 @@ void PointLayer::setActive(bool active)
 
     Layer::setActive(active);
     applyStyleToItems();
+    updateItemInteraction();
+    emit editStateChanged();
+}
+
+void PointLayer::updateItemInteraction()
+{
+    for (QGraphicsItem *item : std::as_const(m_items)) {
+        if (auto *point = dynamic_cast<PointItem*>(item)) {
+            point->setMovable(canEdit());
+            point->setAcceptedMouseButtons(isActive() ? Qt::AllButtons : Qt::NoButton);
+            point->setAcceptHoverEvents(isActive());
+        }
+    }
 }
 
 void PointLayer::applyStyleToItems()
@@ -482,10 +496,11 @@ void PointLayer::applyStyleToPointItem(int index)
     if (!pointItem)
         return;
 
-    const bool selected = isActive() && m_selectedPointIndices.contains(index);
-    const double size = selected ? m_style.size * 1.35 : m_style.size;
+    const SymbolAppearance appearance = symbolAppearance(index, isActive());
+    const bool selected = appearance.selected;
+    const double size = appearance.size;
     const QPointF offset(-size / 2.0, -size / 2.0);
-    const QColor color = selected ? selectionColor() : m_style.color;
+    const QColor color = appearance.color;
 
     QPen pen(color);
 
@@ -495,6 +510,26 @@ void PointLayer::applyStyleToPointItem(int index)
     pointItem->setPen(pen);
     pointItem->setBrush(m_style.symbol == PointSymbol::Circle ? QBrush(color) : QBrush(Qt::NoBrush));
     pointItem->setLabel(labelTextForPoint(index), m_style.labelSize);
+}
+
+PointLayer::SymbolAppearance PointLayer::symbolAppearance(int index, bool showSelection) const
+{
+    const bool selected = showSelection && m_selectedPointIndices.contains(index);
+    return {selected ? m_style.size * 1.35 : m_style.size,
+            selected ? selectionColor() : m_style.color, selected};
+}
+
+void PointLayer::paintPointSymbol(QPainter *painter, int index, bool showSelection) const
+{
+    if (index < 0 || index >= m_collection.recordCount())
+        return;
+    const SymbolAppearance appearance = symbolAppearance(index, showSelection);
+    const double size = appearance.size;
+    const QBrush brush = m_style.symbol == PointSymbol::Circle
+        ? QBrush(appearance.color) : QBrush(Qt::NoBrush);
+    PointItem::drawSymbol(painter, QRectF(-size / 2, -size / 2, size, size),
+                         m_style.symbol, QPen(appearance.color), brush,
+                         appearance.selected, m_style.color);
 }
 
 QString PointLayer::labelTextForPoint(int index) const
@@ -605,6 +640,7 @@ void PointLayer::setEditMode(bool enabled)
         rebuildItems(m_scene);
         m_itemsBuilt = true;
     }
+    emit editStateChanged();
 }
 
 bool PointLayer::ensureBackup()
@@ -672,6 +708,7 @@ void PointLayer::cancelEdit()
     }
     emit collectionChanged();
     emit selectionChanged();
+    emit editStateChanged();
 }
 
 bool PointLayer::saveCsv(QString *errorMessage)
@@ -792,6 +829,9 @@ void PointLayer::onPointClicked(int index, Qt::KeyboardModifiers modifiers)
 
 void PointLayer::addPoint(double x, double yDown)
 {
+    if (!canEdit())
+        return;
+
     // Backup the collection and selection for potential revert
     const PointCollection backupCollection = m_collection;
     const QSet<int> backupSelection = m_selectedPointIndices;
@@ -828,6 +868,13 @@ void PointLayer::onPointMoved(int index, QPointF pos)
     if (index < 0 || index >= m_collection.points().size())
         return;
 
+    if (!canEdit()) {
+        const PointRecord &point = m_collection.points().at(index);
+        if (index < m_items.size())
+            m_items.at(index)->setPos(point.x, point.yDown);
+        return;
+    }
+
     const PointCollection backupCollection = m_collection;
     const QSet<int> backupSelection = m_selectedPointIndices;
     const int backupPrimary = m_primarySelectedPointIndex;
@@ -854,7 +901,7 @@ void PointLayer::onPointMoved(int index, QPointF pos)
 
 void PointLayer::onPointDeleted(int index)
 {
-    if (index < 0 || index >= m_collection.points().size())
+    if (!canEdit() || index < 0 || index >= m_collection.points().size())
         return;
 
     // Backup the full state before modifying

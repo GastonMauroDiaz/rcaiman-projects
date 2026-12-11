@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "pointlayer.h"
+#include "pointitem.h"
 #include "pointattributetablewindow.h"
 #include "imageviewer.h"
 #include "imagelayer.h"
 #include "measurementradiuscontrol.h"
+#include "navigatorwindow.h"
 #include "tiffwriter.h"
+#include "tiffreader.h"
 #include "layer.h"
 #include "layermanager.h"
 #include "rasterrenderer.h"
@@ -14,11 +17,14 @@
 #include <QApplication>
 #include <QDebug>
 #include <QDoubleSpinBox>
+#include <QEventLoop>
 #include <QFile>
 #include <QGraphicsScene>
+#include <QGraphicsPixmapItem>
 #include <QImage>
 #include <QMainWindow>
 #include <QPaintEvent>
+#include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QScrollBar>
@@ -26,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QTableView>
 #include <QToolBar>
+#include <QTimer>
 
 #include <cmath>
 #include <cstring>
@@ -86,6 +93,924 @@ bool check(bool condition, const char *message)
     if (!condition)
         qCritical() << message;
     return condition;
+}
+
+bool navigatorChecks(const QString &screenshotPath)
+{
+    QTemporaryDir directory;
+    RasterData raster;
+    raster.allocate(1000, 600, 3, RasterData::DataType::UInt8);
+    for (int band = 0; band < 3; ++band)
+        std::memset(raster.rawData().data() + band * 1000 * 600, 40 + 80 * band, 1000 * 600);
+    QString error;
+    const QString path = directory.filePath("reference.tif");
+    if (!directory.isValid() || !TiffWriter::write(path, raster, &error))
+        return false;
+    QMainWindow host;
+    auto *viewer = new ImageViewer;
+    host.setCentralWidget(viewer);
+    host.resize(640, 450);
+    auto *reference = new ImageLayer(path);
+    viewer->layerManager()->addLayer(reference);
+    RasterRenderStyle style = reference->style().render;
+    style.mode = RasterRenderMode::SingleBand;
+    style.band = 0;
+    style.manualRangeEnabled = true;
+    style.manualMin = 0;
+    style.manualMax = 255;
+    style.tailTrim = false;
+    reference->setRenderStyle(style);
+    reference->pixmapItem()->setPos(30, 50);
+    reference->pixmapItem()->setScale(0.75);
+    auto *other = new CanvasLayer;
+    viewer->layerManager()->addLayer(other);
+    viewer->setCoordinateReferenceImage(reference);
+    host.show();
+    viewer->setZoomPercent(200);
+    viewer->centerOn(400, 250);
+    viewer->setFocus();
+    QApplication::processEvents();
+    NavigatorWindow navigator(&host);
+    navigator.setViewer(viewer);
+    QWidget *focus = QApplication::focusWidget();
+    const QPointF center = viewer->viewCenter();
+    const QTransform transform = viewer->viewTransform();
+    navigator.show();
+    QApplication::processEvents();
+    if (!check(navigator.parentWidget() == &host
+               && navigator.windowType() == Qt::Tool
+               && !navigator.windowFlags().testFlag(Qt::WindowStaysOnTopHint)
+               && navigator.testAttribute(Qt::WA_ShowWithoutActivating)
+               && navigator.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus)
+               && (QGuiApplication::platformName() == "offscreen"
+                   || QApplication::focusWidget() == focus)
+               && viewer->layerManager()->activeLayer() == other
+               && viewer->viewCenter() == center && viewer->viewTransform() == transform,
+               "Navigator must be an owned, nonactivating observer, without changing the active layer or view"))
+        return false;
+    const QPolygonF expected = reference->pixmapItem()->mapFromScene(
+        viewer->mapToScene(viewer->viewport()->rect()));
+    if (!check(viewer->visibleReferenceImagePolygon() == expected,
+               "Navigator coordinates must account for the reference item's position and scale"))
+        return false;
+    const auto centerPixel = [&]() {
+        const QImage image = navigator.grab().toImage();
+        return image.pixelColor(image.width() / 2, image.height() / 2);
+    };
+    const auto footprint = [&]() {
+        const QImage image = navigator.grab().toImage();
+        QRect bounds;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor color = image.pixelColor(x, y);
+                if (color.red() < 50 && color.green() > 150 && color.blue() > 170)
+                    bounds = bounds.united(QRect(x, y, 1, 1));
+            }
+        }
+        return bounds;
+    };
+    const QColor initial = centerPixel();
+    reference->setRenderBand(2);
+    QApplication::processEvents();
+    if (!check(initial.red() < 80 && centerPixel().red() > 160,
+               "Navigator must show the reference layer's current band, not the selected layer or a composite"))
+        return false;
+    reference->setGammaDeferred(2);
+    QEventLoop waitForRender;
+    QTimer::singleShot(100, &waitForRender, &QEventLoop::quit);
+    waitForRender.exec();
+    const QColor rendered = reference->pixmapItem()->pixmap().toImage().pixelColor(500, 300);
+    if (!check(std::abs(centerPixel().red() - rendered.red()) <= 1,
+               "Deferred rendering must update Navigator only after the reference pixmap is ready"))
+        return false;
+    int viewChanges = 0;
+    QObject::connect(viewer, &ImageViewer::viewChanged, &navigator, [&]() { ++viewChanges; });
+    const QPolygonF beforePan = viewer->visibleReferenceImagePolygon();
+    const QRect beforePanFootprint = footprint();
+    viewer->centerOn(450, 300);
+    QApplication::processEvents();
+    const QRect afterPanFootprint = footprint();
+    if (!check(viewChanges > 0 && viewer->visibleReferenceImagePolygon() != beforePan,
+               "Pan must notify observers even without changing zoom"))
+        return false;
+    if (!check(!beforePanFootprint.isEmpty() && beforePanFootprint != afterPanFootprint
+               && std::abs(beforePanFootprint.width() - afterPanFootprint.width()) <= 2,
+               "The drawn footprint must move without changing size when panning"))
+        return false;
+    const QRectF beforeZoom = viewer->visibleReferenceImagePolygon().boundingRect();
+    viewer->setZoomPercent(400);
+    QApplication::processEvents();
+    if (!check(viewer->visibleReferenceImagePolygon().boundingRect().width() < beforeZoom.width(),
+               "The viewport footprint must shrink when zoom increases"))
+        return false;
+    if (!check(footprint().width() < afterPanFootprint.width(),
+               "The drawn footprint must also shrink when zoom increases"))
+        return false;
+    const QPointF stableCenter = viewer->viewCenter();
+    navigator.resize(420, 260);
+    QApplication::processEvents();
+    if (!check(viewer->viewCenter() == stableCenter && close(viewer->zoomPercent(), 400),
+               "Resizing Navigator must not resize or navigate the viewer"))
+        return false;
+    if (!screenshotPath.isEmpty())
+        navigator.grab().save(screenshotPath);
+    viewer->setCoordinateReferenceImage(nullptr);
+    QApplication::processEvents();
+    if (!check(viewer->visibleReferenceImagePolygon().isEmpty()
+               && navigator.windowTitle() == "Navigator",
+               "No reference image must clear Navigator without choosing a replacement"))
+        return false;
+    viewer->setCoordinateReferenceImage(reference);
+    viewer->layerManager()->removeLayer(viewer->layerManager()->indexOf(reference));
+    QApplication::processEvents();
+    navigator.grab();
+    if (!check(navigator.windowTitle() == "Navigator",
+               "Deleting the reference image must not leave stale Navigator pointers"))
+        return false;
+    auto *replacement = new ImageLayer(path);
+    viewer->layerManager()->addLayer(replacement);
+    viewer->setCoordinateReferenceImage(replacement);
+    delete host.takeCentralWidget();
+    QApplication::processEvents();
+    navigator.grab();
+    return check(navigator.windowTitle() == "Navigator",
+                 "Destroying the viewer must clear Navigator safely");
+}
+
+bool navigatorPanChecks()
+{
+    QTemporaryDir directory;
+    RasterData raster;
+    raster.allocate(1000, 600, 1, RasterData::DataType::UInt8);
+    raster.rawData().fill(0);
+    QString error;
+    const QString path = directory.filePath("reference.tif");
+    const QString maskPath = directory.filePath("mask.tif");
+    if (!directory.isValid() || !TiffWriter::write(path, raster, &error)
+        || !TiffWriter::write(maskPath, raster, &error))
+        return false;
+    QFile csv(directory.filePath("points.csv"));
+    if (!csv.open(QIODevice::WriteOnly))
+        return false;
+    csv.write("x,y_down\n400.5,200.5\n");
+    csv.close();
+    QMainWindow host;
+    auto *viewer = new ImageViewer;
+    host.setCentralWidget(viewer);
+    host.resize(640, 450);
+    auto *reference = new ImageLayer(path);
+    auto *manager = viewer->layerManager();
+    manager->addLayer(reference);
+    reference->pixmapItem()->setPos(30, 50);
+    reference->pixmapItem()->setScale(0.75);
+    viewer->setCoordinateReferenceImage(reference);
+    auto *points = new PointLayer(csv.fileName(), viewer->scene());
+    manager->addLayer(points);
+    viewer->setPointEditEnabled(true);
+    host.show();
+    viewer->setZoomPercent(200);
+    viewer->centerOn(400, 250);
+    NavigatorWindow navigator(&host);
+    navigator.setViewer(viewer);
+    navigator.show();
+    QApplication::processEvents();
+    const auto sendMouse = [&](QEvent::Type type, const QPointF &pos,
+                               Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, pos, QPointF(navigator.mapToGlobal(pos.toPoint())),
+                          button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(&navigator, &event);
+    };
+    const auto handle = [&]() {
+        const QSizeF imageSize = reference->pixmapItem()->boundingRect().size();
+        const QRectF area = QRectF(navigator.contentsRect()).adjusted(10, 10, -10, -10);
+        const QSizeF size = imageSize.scaled(area.size(), Qt::KeepAspectRatio);
+        const QPointF corner = area.center() - QPointF(size.width() / 2, size.height() / 2);
+        const QPointF point = viewer->visibleReferenceImagePolygon().boundingRect().center();
+        return corner + QPointF(point.x() * size.width() / imageSize.width(),
+                                 point.y() * size.height() / imageSize.height());
+    };
+    const auto dragBox = [&](const QPointF &from, const QPointF &to) {
+        sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+    };
+    const QPointF start = handle() + QPointF(10, 5);
+    const QPointF center = viewer->viewCenter();
+    const QTransform transform = viewer->viewTransform();
+    sendMouse(QEvent::MouseMove, start, Qt::NoButton, Qt::NoButton);
+    if (!check(navigator.cursor().shape() == Qt::OpenHandCursor,
+               "Navigator must reveal a draggable footprint with an open-hand cursor"))
+        return false;
+    sendMouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    if (!check(viewer->viewCenter() == center && navigator.cursor().shape() == Qt::ClosedHandCursor,
+               "Grabbing the footprint away from its center must not jump the view"))
+        return false;
+    sendMouse(QEvent::MouseMove, start + QPointF(15, 10), Qt::NoButton, Qt::LeftButton);
+    if (!check(QLineF(viewer->viewCenter(), center + QPointF(37.5, 25)).length() < 1.1,
+               "Navigator pan must map thumbnail movement through the reference item's scale and offset"))
+        return false;
+    sendMouse(QEvent::MouseMove, start, Qt::NoButton, Qt::LeftButton);
+    if (!check(QLineF(viewer->viewCenter(), center).length() < 1.1,
+               "Dragging back to the grab position must return to the original area"))
+        return false;
+    sendMouse(QEvent::MouseButtonRelease, start, Qt::LeftButton, Qt::NoButton);
+    const QPointF afterDrag = viewer->viewCenter();
+    sendMouse(QEvent::MouseMove, start + QPointF(30, 20), Qt::NoButton, Qt::NoButton);
+    dragBox(QPointF(12, 52), QPointF(30, 70));
+    sendMouse(QEvent::MouseButtonPress, handle(), Qt::RightButton, Qt::RightButton);
+    sendMouse(QEvent::MouseMove, handle() + QPointF(20, 10), Qt::NoButton, Qt::RightButton);
+    sendMouse(QEvent::MouseButtonRelease, handle(), Qt::RightButton, Qt::NoButton);
+    if (!check(viewer->viewCenter() == afterDrag && viewer->viewTransform() == transform
+               && points->canEdit() && points->collection().recordCount() == 1
+               && QFile::exists(points->sourcePath() + ".bak"),
+               "Release, outside clicks and right-drag must not navigate, zoom or edit point data"))
+        return false;
+    dragBox(handle(), QPointF(-2000, -2000));
+    if (!check(viewer->horizontalScrollBar()->value() == viewer->horizontalScrollBar()->minimum()
+               && viewer->verticalScrollBar()->value() == viewer->verticalScrollBar()->minimum()
+               && viewer->viewTransform() == transform,
+               "Dragging outside Navigator must stop at normal viewer pan limits without changing zoom"))
+        return false;
+    viewer->centerOn(400, 250);
+    const QPointF beforeUngrab = viewer->viewCenter();
+    sendMouse(QEvent::MouseButtonPress, handle(), Qt::LeftButton, Qt::LeftButton);
+    QEvent ungrab(QEvent::UngrabMouse);
+    QApplication::sendEvent(&navigator, &ungrab);
+    sendMouse(QEvent::MouseMove, handle() + QPointF(20, 10), Qt::NoButton, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, handle(), Qt::LeftButton, Qt::NoButton);
+    if (!check(viewer->viewCenter() == beforeUngrab,
+               "Losing mouse capture must end Navigator pan without leaving a stuck drag"))
+        return false;
+    sendMouse(QEvent::MouseButtonPress, handle(), Qt::LeftButton, Qt::LeftButton);
+    viewer->setZoomPercent(300);
+    const QPointF afterZoom = viewer->viewCenter();
+    sendMouse(QEvent::MouseMove, handle() + QPointF(20, 10), Qt::NoButton, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, handle(), Qt::LeftButton, Qt::NoButton);
+    if (!check(viewer->viewCenter() == afterZoom && close(viewer->zoomPercent(), 300),
+               "An external zoom must cancel the old Navigator drag rather than reuse its geometry"))
+        return false;
+    sendMouse(QEvent::MouseButtonPress, handle(), Qt::LeftButton, Qt::LeftButton);
+    navigator.resize(400, 250);
+    QApplication::processEvents();
+    const QPointF afterResize = viewer->viewCenter();
+    sendMouse(QEvent::MouseMove, handle() + QPointF(20, 10), Qt::NoButton, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, handle(), Qt::LeftButton, Qt::NoButton);
+    if (!check(viewer->viewCenter() == afterResize,
+               "Resizing Navigator during a drag must cancel it without moving the viewer"))
+        return false;
+    auto *mask = new ImageLayer(maskPath);
+    manager->addLayer(mask);
+    if (!viewer->setMaskEditEnabled(true, &error))
+        return false;
+    viewer->setZoomPercent(200);
+    viewer->centerOn(400, 250);
+    const QByteArray maskData = mask->rasterData().rawData();
+    dragBox(handle(), handle() + QPointF(10, 10));
+    if (!check(mask->canEditBinaryMask() && mask->rasterData().rawData() == maskData
+               && QFile::exists(maskPath + ".bak") && points->editMode()
+               && close(viewer->zoomPercent(), 200),
+               "Navigator pan must preserve mask and point edit sessions without painting"))
+        return false;
+    sendMouse(QEvent::MouseButtonPress, handle(), Qt::LeftButton, Qt::LeftButton);
+    viewer->setCoordinateReferenceImage(nullptr);
+    const QPointF afterReferenceChange = viewer->viewCenter();
+    sendMouse(QEvent::MouseMove, QPointF(150, 100), Qt::NoButton, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, QPointF(150, 100), Qt::LeftButton, Qt::NoButton);
+    if (!check(viewer->viewCenter() == afterReferenceChange
+               && navigator.cursor().shape() == Qt::ArrowCursor,
+               "Removing the reference during a drag must cancel navigation safely"))
+        return false;
+    viewer->setCoordinateReferenceImage(reference);
+    viewer->setSceneRect(reference->pixmapItem()->sceneBoundingRect());
+    viewer->setZoomPercent(20);
+    QApplication::processEvents();
+    const QPointF fittedCenter = viewer->viewCenter();
+    dragBox(handle(), handle() + QPointF(40, 20));
+    if (!check(!viewer->canPanReferenceImage() && viewer->viewCenter() == fittedCenter,
+               "A view that cannot scroll must not offer Navigator pan"))
+        return false;
+    viewer->setSceneRect(QRectF());
+    host.takeCentralWidget();
+    ViewerSplitter split;
+    split.addViewer(viewer);
+    split.addViewer(new ImageViewer);
+    split.resize(800, 500);
+    split.show();
+    viewer->setZoomPercent(200);
+    const QPointF splitCenter = viewer->viewCenter();
+    return check(!viewer->canPanReferenceImage()
+                 && !viewer->panToReferenceImagePoint(QPointF(100, 100))
+                 && viewer->viewCenter() == splitCenter,
+                 "Navigator pan must remain unavailable for split viewers");
+}
+
+bool navigatorZoomChecks(const QString &screenshotPath)
+{
+    QTemporaryDir directory;
+    RasterData raster;
+    raster.allocate(1000, 600, 1, RasterData::DataType::UInt8);
+    raster.rawData().fill(0);
+    QString error;
+    const QString path = directory.filePath("reference.tif");
+    if (!directory.isValid() || !TiffWriter::write(path, raster, &error))
+        return false;
+    QFile csv(directory.filePath("points.csv"));
+    if (!csv.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray originalCsv = "x,y_down\n400.5,200.5\n";
+    csv.write(originalCsv);
+    csv.close();
+    QMainWindow host;
+    auto *viewer = new ImageViewer;
+    host.setCentralWidget(viewer);
+    host.resize(640, 450);
+    auto *manager = viewer->layerManager();
+    auto *reference = new ImageLayer(path);
+    manager->addLayer(reference);
+    auto *points = new PointLayer(csv.fileName(), viewer->scene());
+    manager->addLayer(points);
+    viewer->setPointEditEnabled(true);
+    manager->setActiveLayer(reference);
+    if (!viewer->setMaskEditEnabled(true, &error))
+        return false;
+    host.show();
+    NavigatorWindow navigator(&host);
+    navigator.setViewer(viewer);
+    navigator.show();
+    const auto sendMouse = [&](QEvent::Type type, const QPointF &pos,
+                               Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, pos, QPointF(navigator.mapToGlobal(pos.toPoint())),
+                          button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(&navigator, &event);
+    };
+    const auto box = [&]() {
+        const QSizeF imageSize = reference->pixmapItem()->boundingRect().size();
+        const QRectF area = QRectF(navigator.contentsRect()).adjusted(10, 10, -10, -10);
+        const QSizeF size = imageSize.scaled(area.size(), Qt::KeepAspectRatio);
+        const QRectF target(area.center() - QPointF(size.width() / 2, size.height() / 2), size);
+        const QRectF visible = viewer->visibleReferenceImagePolygon().boundingRect();
+        const QRectF full(target.topLeft() + QPointF(visible.left() * size.width() / imageSize.width(),
+                                                     visible.top() * size.height() / imageSize.height()),
+                          QSizeF(visible.width() * size.width() / imageSize.width(),
+                                 visible.height() * size.height() / imageSize.height()));
+        return full.intersected(target);
+    };
+    const auto corner = [](const QRectF &rect, int index) {
+        const QPointF corners[] = {rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()};
+        return corners[index];
+    };
+    const auto boxCenter = [&]() {
+        return reference->pixmapItem()->mapToScene(
+            viewer->visibleReferenceImagePolygon().boundingRect().center()
+            + reference->pixmapItem()->boundingRect().topLeft());
+    };
+    const auto reset = [&](double zoom, const QPointF &center) {
+        viewer->setZoomPercent(zoom);
+        viewer->centerOn(center);
+        QApplication::processEvents();
+    };
+    const auto begin = [&](const QPointF &position) {
+        sendMouse(QEvent::MouseMove, position, Qt::NoButton, Qt::NoButton);
+        sendMouse(QEvent::MouseButtonPress, position, Qt::LeftButton, Qt::LeftButton);
+    };
+    const auto finish = [&](const QPointF &position) {
+        sendMouse(QEvent::MouseButtonRelease, position, Qt::LeftButton, Qt::NoButton);
+        QApplication::processEvents();
+    };
+    for (int handle = 0; handle < 4; ++handle) {
+        reset(200, QPointF(450, 300));
+        const QRectF original = box();
+        const QPointF position = corner(original, handle);
+        const QPointF direction = position - original.center();
+        const QPointF center = boxCenter();
+        const QPointF viewerCenter = viewer->viewCenter();
+        begin(position);
+        if (!check(close(viewer->zoomPercent(), 200) && viewer->viewCenter() == viewerCenter
+                   && navigator.cursor().shape() == (handle % 2 == 0 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor),
+                   "Each Navigator corner must advertise resizing without jumping on press"))
+            return false;
+        sendMouse(QEvent::MouseMove, position - direction * 0.5, Qt::NoButton, Qt::LeftButton);
+        const QRectF smaller = box();
+        if (!check(close(viewer->zoomPercent(), 400)
+                   && QLineF(center, boxCenter()).length() < 1
+                   && close(smaller.width() / smaller.height(), original.width() / original.height())
+                   && close(viewer->viewTransform().m11(), viewer->viewTransform().m22()),
+                   "Shrinking any corner must zoom in uniformly around the fixed center"))
+            return false;
+        sendMouse(QEvent::MouseMove, position, Qt::NoButton, Qt::LeftButton);
+        if (!check(close(viewer->zoomPercent(), 200),
+                   "Returning a resize handle to its starting position must restore the original zoom"))
+            return false;
+        finish(position + direction * 0.5);
+        if (!check(std::abs(viewer->zoomPercent() - 200 / 1.5) < 1e-6
+                   && QLineF(center, boxCenter()).length() < 1,
+                   "Growing the box must zoom out without moving its center"))
+            return false;
+    }
+    reset(200, QPointF(500, 300));
+    QRectF original = box();
+    QPointF position = original.bottomRight();
+    QPointF direction = position - original.center();
+    begin(position);
+    sendMouse(QEvent::MouseMove, position - direction * 2, Qt::NoButton, Qt::LeftButton);
+    if (!check(close(viewer->zoomPercent(), 6400),
+               "Dragging a resize corner through the center must stop at maximum zoom, not invert the box"))
+        return false;
+    finish(position + direction);
+    if (!check(close(viewer->zoomPercent(), 100),
+               "A resize gesture must recover naturally from the zoom limit"))
+        return false;
+    reset(200, QPointF(500, 300));
+    original = box();
+    position = original.bottomRight();
+    direction = position - original.center();
+    const QPointF lowZoomCenter = boxCenter();
+    begin(position);
+    sendMouse(QEvent::MouseMove, position + direction * 10000, Qt::NoButton, Qt::LeftButton);
+    QApplication::processEvents();
+    if (!check(close(viewer->zoomPercent(), 1)
+               && QLineF(lowZoomCenter, boxCenter()).length() < 1,
+               "Navigator resize must respect the minimum zoom and screen-pixel centering tolerance"))
+        return false;
+    sendMouse(QEvent::MouseMove, position - direction * 0.5, Qt::NoButton, Qt::LeftButton);
+    QApplication::processEvents();
+    if (!check(close(viewer->zoomPercent(), 400)
+               && QLineF(lowZoomCenter, boxCenter()).length() < 1,
+               "A resize gesture must continue through scrollbar disappearance and reappearance"))
+        return false;
+    finish(position + direction * 10000);
+    original = box();
+    position = original.bottomRight();
+    direction = position - original.center();
+    begin(position);
+    finish(position - direction * 0.5);
+    if (!check(close(viewer->zoomPercent(), 2),
+               "The visible handles must remain usable when the true viewport is larger than the image"))
+        return false;
+    reset(400, QPointF(100, 100));
+    original = box();
+    position = original.bottomRight();
+    direction = position - original.center();
+    const QPointF edgeCenter = boxCenter();
+    begin(position);
+    finish(position + direction * 20);
+    if (!check(QLineF(edgeCenter, boxCenter()).length() < 1.1
+               && viewer->zoomPercent() > 100,
+               "Zooming out near a scene edge must stop before the fixed center would drift"))
+        return false;
+    reset(400, QPointF(500, 300));
+    viewer->horizontalScrollBar()->setValue(viewer->horizontalScrollBar()->minimum());
+    original = box();
+    position = original.bottomRight();
+    direction = position - original.center();
+    const QPointF limitCenter = boxCenter();
+    begin(position);
+    finish(position + direction * 0.1);
+    if (!check(viewer->zoomPercent() <= 400 + 1e-6
+               && QLineF(limitCenter, boxCenter()).length() < 1.1,
+               "Growing a box already at a pan limit must not jump in the opposite zoom direction"))
+        return false;
+    reset(200, QPointF(450, 300));
+    position = box().bottomRight();
+    begin(position);
+    QEvent ungrab(QEvent::UngrabMouse);
+    QApplication::sendEvent(&navigator, &ungrab);
+    finish(position + QPointF(30, 30));
+    if (!check(close(viewer->zoomPercent(), 200),
+               "Losing mouse capture must cancel resize just as it cancels pan"))
+        return false;
+    begin(box().bottomRight());
+    viewer->setCoordinateReferenceImage(nullptr);
+    finish(QPointF(100, 100));
+    if (!check(close(viewer->zoomPercent(), 200),
+               "Changing the reference image must cancel an in-flight resize"))
+        return false;
+    viewer->setCoordinateReferenceImage(reference);
+    if (!csv.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray finalCsv = csv.readAll();
+    if (!check(reference->canEditBinaryMask() && reference->rasterData().rawData() == raster.rawData()
+               && points->editMode() && finalCsv == originalCsv
+               && QFile::exists(path + ".bak") && QFile::exists(csv.fileName() + ".bak"),
+               "Navigator zoom must not modify masks, point attributes, selections or their edit backups"))
+        return false;
+    if (!screenshotPath.isEmpty())
+        navigator.grab().save(screenshotPath);
+    return true;
+}
+
+bool navigatorPointOverlayChecks(const QString &screenshotPath)
+{
+    QTemporaryDir directory;
+    RasterData raster;
+    raster.allocate(1000, 600, 1, RasterData::DataType::UInt8);
+    raster.rawData().fill(0);
+    QString error;
+    const QString imagePath = directory.filePath("image.tif");
+    QFile csv(directory.filePath("points.csv"));
+    if (!directory.isValid() || !TiffWriter::write(imagePath, raster, &error)
+        || !csv.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray originalCsv = "x,y_down,note\n105,115,No labels in Navigator\n630,340,Another label\n";
+    csv.write(originalCsv);
+    csv.close();
+    QMainWindow host;
+    auto *viewer = new ImageViewer;
+    host.setCentralWidget(viewer);
+    host.resize(640, 450);
+    auto *manager = viewer->layerManager();
+    auto *reference = new ImageLayer(imagePath);
+    manager->addLayer(reference);
+    reference->pixmapItem()->setPos(30, 40);
+    reference->pixmapItem()->setScale(0.75);
+    viewer->setCoordinateReferenceImage(reference);
+    viewer->setSceneRect(0, 0, 1000, 600);
+    auto *points = new PointLayer(csv.fileName(), viewer->scene());
+    manager->addLayer(points);
+    points->setColor(QColor("#ff3344"));
+    points->setSize(10);
+    points->setSymbol(PointSymbol::Circle);
+    points->setLabelField("note");
+    points->setLabelSize(18);
+    viewer->setPointEditEnabled(true);
+    host.show();
+    viewer->setZoomPercent(200);
+    viewer->centerOn(400, 250);
+    NavigatorWindow navigator(&host);
+    navigator.setViewer(viewer);
+    navigator.setPointLayer(points);
+    navigator.show();
+    QApplication::processEvents();
+    const qreal dpr = navigator.devicePixelRatioF();
+    const auto patch = [&](const QPointF &position) {
+        return navigator.grab().toImage().copy(QRect(
+            ((position - QPointF(20, 20)) * dpr).toPoint(), (QSizeF(40, 40) * dpr).toSize()));
+    };
+    const auto actualViewerSymbol = [&](int index) {
+        QPixmap pixmap((QSizeF(40, 40) * dpr).toSize());
+        pixmap.setDevicePixelRatio(dpr);
+        pixmap.fill(Qt::black);
+        QPainter painter(&pixmap);
+        painter.translate(20, 20);
+        points->m_items.at(index)->paint(&painter, nullptr);
+        painter.end();
+        return pixmap.toImage();
+    };
+    const QPointF firstPosition(40, 80);
+    const QImage labeled = navigator.grab().toImage();
+    if (!check(patch(firstPosition) == actualViewerSymbol(0)
+               && navigator.windowTitle().contains("points.csv"),
+               "Navigator must draw the viewer's exact point symbol at its reference-image position"))
+        return false;
+    points->setLabelField("");
+    if (!check(navigator.grab().toImage() == labeled,
+               "Point labels must never be painted in Navigator"))
+        return false;
+    const QImage symbolBeforePan = patch(firstPosition);
+    viewer->centerOn(450, 300);
+    viewer->setZoomPercent(400);
+    if (!check(patch(firstPosition) == symbolBeforePan,
+               "Point position and screen-sized symbols in Navigator must not change during pan or zoom"))
+        return false;
+    for (PointSymbol symbol : {PointSymbol::Circle, PointSymbol::Cross}) {
+        points->setSymbol(symbol);
+        points->setColor(QColor("#28c85a"));
+        points->setSize(14);
+        points->selectPoint(0);
+        const QImage selectedSymbol = actualViewerSymbol(0);
+        if (!check(patch(firstPosition) == selectedSymbol,
+                   "Navigator must share the viewer's symbol, size, color and selection halo"))
+            return false;
+        manager->setActiveLayer(reference);
+        points->setVisible(false);
+        if (!check(patch(firstPosition) == selectedSymbol && points->editMode()
+                   && !points->canEdit() && !points->isVisible() && manager->activeLayer() == reference,
+                   "Table selection must remain visible without selecting, editing or unhiding its layer"))
+            return false;
+        manager->setActiveLayer(points);
+    }
+    PointAttributeTableWindow table(points, viewer, &host);
+    table.setAttribute(Qt::WA_DeleteOnClose, false);
+    int activations = 0;
+    bool closed = false;
+    QObject::connect(&table, &PointAttributeTableWindow::activated, &host, [&]() { ++activations; });
+    QObject::connect(&table, &PointAttributeTableWindow::closing, &host, [&]() { closed = true; });
+    table.show();
+    QApplication::processEvents();
+    const int beforeActivation = activations;
+    QEvent activation(QEvent::WindowActivate);
+    QApplication::sendEvent(&table, &activation);
+    QEvent deactivation(QEvent::WindowDeactivate);
+    QApplication::sendEvent(&table, &deactivation);
+    if (!check(activations == beforeActivation + 1 && table.pointLayer() == points
+               && table.imageViewer() == viewer && manager->activeLayer() == points,
+               "Table activation must identify its layer and viewer without changing selection or edit mode"))
+        return false;
+    points->addPoint(180, 340);
+    const QPointF addedPosition(70, 170);
+    const QImage added = patch(addedPosition);
+    if (!check(added == actualViewerSymbol(2),
+               "Adding a point must invalidate the Navigator overlay"))
+        return false;
+    QMetaObject::invokeMethod(points, "onPointMoved", Qt::DirectConnection,
+                              Q_ARG(int, 0), Q_ARG(QPointF, QPointF(330, 115)));
+    const QImage blank = [] (qreal ratio) {
+        QPixmap pixmap((QSizeF(40, 40) * ratio).toSize());
+        pixmap.setDevicePixelRatio(ratio);
+        pixmap.fill(Qt::black);
+        return pixmap.toImage();
+    }(dpr);
+    if (!check(patch(firstPosition) == blank && patch(QPointF(130, 80)) == actualViewerSymbol(0),
+               "Moving a point must erase its old Navigator symbol and draw the new position"))
+        return false;
+    points->selectPoint(2);
+    points->deleteSelectedPoints();
+    if (!check(patch(addedPosition) == blank,
+               "Deleting a point must remove its Navigator symbol"))
+        return false;
+    if (!screenshotPath.isEmpty())
+        navigator.grab().save(screenshotPath);
+    navigator.setPointLayer(nullptr);
+    if (!check(patch(QPointF(130, 80)) == blank && !navigator.windowTitle().contains("points.csv"),
+               "Clearing the table context must remove only the point overlay"))
+        return false;
+    ImageViewer otherViewer;
+    auto *foreign = new PointLayer(csv.fileName(), otherViewer.scene());
+    otherViewer.layerManager()->addLayer(foreign);
+    navigator.setPointLayer(foreign);
+    if (!check(patch(QPointF(130, 80)) == blank && !navigator.windowTitle().contains("points.csv"),
+               "Points belonging to another viewer must never appear over the current reference image"))
+        return false;
+    navigator.setPointLayer(points);
+    manager->removeLayer(manager->indexOf(points));
+    QApplication::processEvents();
+    return check(closed && table.isHidden() && patch(QPointF(130, 80)) == blank
+                 && !navigator.windowTitle().contains("points.csv"),
+                 "Removing the point layer must close its table and safely clear the overlay");
+}
+
+bool pointEditingSelectionChecks()
+{
+    QTemporaryDir directory;
+    const QByteArray original = "x,y_down\n800.5,600.5\n";
+    const auto write = [&](const QString &name) {
+        QFile file(directory.filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.write(original) == original.size();
+    };
+    const auto read = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    if (!directory.isValid() || !write("first.csv") || !write("second.csv"))
+        return false;
+
+    ImageViewer viewer;
+    viewer.resize(600, 400);
+    auto *manager = viewer.layerManager();
+    auto *canvas = new CanvasLayer;
+    manager->addLayer(canvas);
+    auto *first = new PointLayer(directory.filePath("first.csv"), viewer.scene());
+    manager->addLayer(first);
+    auto *second = new PointLayer(directory.filePath("second.csv"), viewer.scene());
+    manager->addLayer(second);
+    viewer.show();
+    viewer.setZoomPercent(100);
+    viewer.centerOn(1000, 750);
+    QApplication::processEvents();
+
+    const auto click = [&](const QPointF &position) {
+        const QPoint pos = viewer.mapFromScene(position);
+        mouse(viewer, QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+        mouse(viewer, QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        QApplication::processEvents();
+    };
+    const QString firstBackup = first->sourcePath() + ".bak";
+    const QString secondBackup = second->sourcePath() + ".bak";
+    first->addPoint(900, 700);
+    if (!check(first->collection().recordCount() == 1,
+               "Adding points requires an active edit session"))
+        return false;
+    manager->setActiveLayer(first);
+    viewer.setPointEditEnabled(true);
+    click(QPointF(950, 700));
+    if (!check(first->canEdit() && first->collection().recordCount() == 2
+               && read(firstBackup) == original,
+               "Starting an edit session must back up and edit the active layer"))
+        return false;
+
+    PointAttributeTableWindow table(first, &viewer);
+    QPushButton *deleteButton = nullptr;
+    for (auto *button : table.findChildren<QPushButton*>()) {
+        if (button->text() == "Delete selected")
+            deleteButton = button;
+    }
+    if (!check(deleteButton && deleteButton->isEnabled(),
+               "Table deletion must be available for the selected editable layer"))
+        return false;
+
+    // Reject edit events that were queued just before selection moved elsewhere.
+    QMetaObject::invokeMethod(first, "onPointMoved", Qt::QueuedConnection,
+                              Q_ARG(int, 0), Q_ARG(QPointF, QPointF(300, 400)));
+    QMetaObject::invokeMethod(first, "onPointDeleted", Qt::QueuedConnection, Q_ARG(int, 0));
+    manager->setActiveLayer(second);
+    first->addPoint(900, 700);
+    first->deleteSelectedPoints();
+    click(QPointF(1050, 750));
+    if (!check(first->editMode() && !first->canEdit() && !second->editMode()
+               && !viewer.pointEditEnabled() && !viewer.editingPointLayer()
+               && !deleteButton->isEnabled()
+               && first->collection().recordCount() == 2
+               && close(first->collection().points().first().x, 800.5)
+               && second->collection().recordCount() == 1
+               && read(firstBackup) == original && !QFile::exists(secondBackup)
+               && !(first->m_items.first()->flags() & QGraphicsItem::ItemIsMovable)
+               && first->m_items.first()->acceptedMouseButtons() == Qt::NoButton,
+               "Changing selection must pause edits, preserve the backup and reject queued mutations"))
+        return false;
+
+    viewer.setPointEditEnabled(true);
+    click(QPointF(1050, 750));
+    if (!check(first->editMode() && second->canEdit()
+               && second->collection().recordCount() == 2
+               && read(secondBackup) == original && read(firstBackup) == original,
+               "Two layers must retain independent edit sessions and backups"))
+        return false;
+
+    manager->setActiveLayer(first);
+    if (!check(viewer.pointEditEnabled() && viewer.editingPointLayer() == first
+               && deleteButton->isEnabled()
+               && (first->m_items.first()->flags() & QGraphicsItem::ItemIsMovable),
+               "Reselecting an edited layer must resume without restarting its backup"))
+        return false;
+    // The higher, inactive layer has a point in the same position.
+    drag(viewer, QPointF(800.5, 600.5), QPointF(840.5, 630.5));
+    QApplication::processEvents();
+    if (!check(close(first->collection().points().first().x, 840.5)
+               && close(second->collection().points().first().x, 800.5)
+               && read(firstBackup) == original,
+               "Only the selected layer may receive a drag, even with overlapping point layers"))
+        return false;
+    first->selectPoint(1);
+    first->deleteSelectedPoints();
+    if (!check(first->collection().recordCount() == 1,
+               "The active edit session must still support deletion"))
+        return false;
+    first->cancelEdit();
+    if (!check(!first->editMode() && !viewer.pointEditEnabled()
+               && read(first->sourcePath()) == original && !QFile::exists(firstBackup)
+               && second->editMode() && QFile::exists(secondBackup),
+               "Canceling the active session must restore only its own CSV"))
+        return false;
+
+    manager->setActiveLayer(canvas);
+    viewer.setPointEditEnabled(false);
+    click(QPointF(1000, 800));
+    if (!check(!viewer.pointEditEnabled() && second->editMode()
+               && second->collection().recordCount() == 2 && QFile::exists(secondBackup),
+               "Selecting an image must neither edit nor finish a paused point session"))
+        return false;
+    manager->setActiveLayer(second);
+    viewer.setPointEditEnabled(false);
+    if (!check(!second->editMode() && !viewer.pointEditEnabled()
+               && !QFile::exists(secondBackup) && second->collection().recordCount() == 2,
+               "Explicitly finishing editing must remove its backup without undoing changes"))
+        return false;
+    viewer.setPointEditEnabled(true);
+    manager->removeLayer(manager->indexOf(second));
+    return check(!QFile::exists(secondBackup) && !viewer.pointEditEnabled(),
+                 "Removing the edited layer must clean up without a stale editing target");
+}
+
+bool maskEditingSelectionChecks()
+{
+    QTemporaryDir directory;
+    QString error;
+    const auto writeMask = [&](const QString &name) {
+        RasterData raster;
+        raster.allocate(160, 120, 1, RasterData::DataType::UInt8);
+        raster.rawData().fill(0);
+        return TiffWriter::write(directory.filePath(name), raster, &error);
+    };
+    const auto read = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    if (!directory.isValid() || !writeMask("first.tif") || !writeMask("second.tif"))
+        return false;
+    ImageViewer viewer;
+    viewer.resize(600, 400);
+    auto *manager = viewer.layerManager();
+    auto *first = new ImageLayer(directory.filePath("first.tif"));
+    auto *second = new ImageLayer(directory.filePath("second.tif"));
+    manager->addLayer(first);
+    manager->addLayer(second);
+    viewer.show();
+    viewer.setZoomPercent(200);
+    viewer.centerOn(80, 60);
+    viewer.setMaskBrushSize(1);
+    QApplication::processEvents();
+    const QString firstBackup = first->sourcePath() + ".bak";
+    const QString secondBackup = second->sourcePath() + ".bak";
+    const QByteArray firstOriginal = read(first->sourcePath());
+    const QByteArray secondOriginal = read(second->sourcePath());
+    const auto click = [&](const QPointF &position, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        const QPoint pos = viewer.mapFromScene(position);
+        for (QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent event(type, QPointF(pos), QPointF(viewer.viewport()->mapToGlobal(pos)),
+                              Qt::LeftButton, type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+                              modifiers);
+            QApplication::sendEvent(viewer.viewport(), &event);
+        }
+        QApplication::processEvents();
+    };
+    manager->setActiveLayer(first);
+    if (!check(viewer.setMaskEditEnabled(true, &error) && first->canEditBinaryMask()
+               && read(firstBackup) == firstOriginal,
+               "Starting mask editing must back up the selected mask"))
+        return false;
+    mouse(viewer, QEvent::MouseButtonPress, viewer.mapFromScene(QPointF(20.5, 20.5)),
+          Qt::LeftButton, Qt::LeftButton);
+    mouse(viewer, QEvent::MouseMove, viewer.mapFromScene(QPointF(30.5, 20.5)),
+          Qt::NoButton, Qt::LeftButton);
+    manager->setActiveLayer(second);
+    mouse(viewer, QEvent::MouseMove, viewer.mapFromScene(QPointF(40.5, 20.5)),
+          Qt::NoButton, Qt::LeftButton);
+    mouse(viewer, QEvent::MouseButtonRelease, viewer.mapFromScene(QPointF(40.5, 20.5)),
+          Qt::LeftButton, Qt::NoButton);
+    const RasterData savedFirst = TiffReader::load(first->sourcePath(), &error);
+    int count = -1;
+    if (!check(first->binaryMaskEditMode() && !first->canEditBinaryMask()
+               && !viewer.maskEditEnabled() && !viewer.editingMaskLayer()
+               && !second->binaryMaskEditMode() && !QFile::exists(secondBackup)
+               && savedFirst.sample(0, 20, 20) == 255
+               && savedFirst.sample(0, 20, 40) == 0
+               && !first->paintBinaryMaskAtScenePos(QPointF(40.5, 40.5), 1, false)
+               && !first->invertBinaryMask(&count, &error) && count == 0
+               && !first->invertConnectedBinaryMaskRegionAtScenePos(QPointF(20.5, 20.5), &count, &error)
+               && first->rasterData().sample(0, 40, 40) == 0
+               && read(firstBackup) == firstOriginal && read(second->sourcePath()) == secondOriginal,
+               "Selection must save the old stroke, pause its session and reject edits on the inactive mask"))
+        return false;
+    click(QPointF(70.5, 60.5));
+    if (!check(read(second->sourcePath()) == secondOriginal,
+               "A newly selected mask must not inherit editing"))
+        return false;
+    if (!viewer.setMaskEditEnabled(true, &error))
+        return false;
+    click(QPointF(70.5, 60.5), Qt::ShiftModifier);
+    if (!check(second->rasterData().sample(0, 60, 70) == 255
+               && second->rasterData().sample(0, 40, 50) == 0
+               && read(secondBackup) == secondOriginal,
+               "A new mask session must not inherit another layer's line anchor"))
+        return false;
+    manager->setActiveLayer(first);
+    click(QPointF(110.5, 80.5), Qt::ShiftModifier);
+    if (!check(viewer.maskEditEnabled() && viewer.editingMaskLayer() == first
+               && first->rasterData().sample(0, 80, 110) == 255
+               && first->rasterData().sample(0, 50, 70) == 0
+               && first->rasterData().sample(0, 60, 70) == 0
+               && second->binaryMaskEditMode() && !second->canEditBinaryMask()
+               && read(firstBackup) == firstOriginal,
+               "Reselecting a mask must resume its session without joining strokes across selections"))
+        return false;
+    QFile csv(directory.filePath("points.csv"));
+    if (!csv.open(QIODevice::WriteOnly))
+        return false;
+    csv.write("x,y_down\n10.5,10.5\n");
+    csv.close();
+    auto *points = new PointLayer(csv.fileName(), viewer.scene());
+    manager->addLayer(points);
+    viewer.setPointEditEnabled(true);
+    click(QPointF(80.5, 50.5));
+    if (!check(points->canEdit() && points->collection().recordCount() == 2
+               && first->binaryMaskEditMode() && second->binaryMaskEditMode()
+               && !viewer.maskEditEnabled() && !viewer.editingMaskLayer(),
+               "Point editing must pause mask sessions rather than finalize them"))
+        return false;
+    manager->setActiveLayer(first);
+    if (!check(viewer.maskEditEnabled() && !viewer.pointEditEnabled()
+               && points->editMode() && !points->canEdit()
+               && first->invertConnectedBinaryMaskRegionAtScenePos(QPointF(20.5, 20.5), &count, &error)
+               && count > 0 && first->saveBinaryMask(&error)
+               && viewer.cancelMaskEdit(&error)
+               && !first->binaryMaskEditMode() && !viewer.maskEditEnabled()
+               && read(first->sourcePath()) == firstOriginal && !QFile::exists(firstBackup)
+               && second->binaryMaskEditMode() && QFile::exists(secondBackup)
+               && points->editMode(),
+               "Canceling a mask session must restore only that mask and preserve all other sessions"))
+        return false;
+    manager->setActiveLayer(second);
+    if (!viewer.setMaskEditEnabled(false, &error))
+        return false;
+    if (!check(!second->binaryMaskEditMode() && !QFile::exists(secondBackup)
+               && TiffReader::load(second->sourcePath(), &error).sample(0, 60, 70) == 255,
+               "Finishing the selected mask session must retain changes and remove only its backup"))
+        return false;
+    if (!viewer.setMaskEditEnabled(true, &error))
+        return false;
+    manager->removeLayer(manager->indexOf(second));
+    return check(!viewer.maskEditEnabled() && !QFile::exists(secondBackup) && points->editMode(),
+                 "Removing a mask must not leave an editing target or close a paused point session");
 }
 
 bool attributeTableZoomChecks()
@@ -789,6 +1714,18 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     app.setFont(QFont(QStringLiteral("Segoe UI"), 9));
+    if (!navigatorChecks(argc > 1 ? QString::fromLocal8Bit(argv[1]) + ".navigator.png" : QString()))
+        return 41;
+    if (!navigatorPanChecks())
+        return 42;
+    if (!navigatorZoomChecks(argc > 1 ? QString::fromLocal8Bit(argv[1]) + ".navigator-zoom.png" : QString()))
+        return 43;
+    if (!navigatorPointOverlayChecks(argc > 1 ? QString::fromLocal8Bit(argv[1]) + ".navigator-points.png" : QString()))
+        return 44;
+    if (!pointEditingSelectionChecks())
+        return 39;
+    if (!maskEditingSelectionChecks())
+        return 40;
     if (!attributeTableZoomChecks())
         return 38;
     if (!pointLabelPrecisionChecks())

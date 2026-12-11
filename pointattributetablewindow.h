@@ -30,6 +30,7 @@ class QLabel;
 class PointAttributeTableModel;
 class PointAttributeSortProxyModel;
 class PointLayer;
+class QPushButton;
 class QTableView;
 
 class PointAttributeTableWindow : public QWidget
@@ -40,6 +41,16 @@ public:
     explicit PointAttributeTableWindow(PointLayer *layer,
                                        ImageViewer *viewer,
                                        QWidget *parent = nullptr);
+    PointLayer *pointLayer() const;
+    ImageViewer *imageViewer() const;
+
+signals:
+    void activated();
+    void closing();
+
+protected:
+    bool event(QEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     void syncSelectionFromLayer();
@@ -55,6 +66,7 @@ private:
     PointAttributeSortProxyModel *m_proxy = nullptr;
     QTableView *m_table = nullptr;
     QLabel *m_counter = nullptr;
+    QPushButton *m_deleteButton = nullptr;
     bool m_syncingSelection = false;
     bool m_selectionSyncPending = false;
 };

@@ -30,6 +30,7 @@
 
 class PointItem;
 class QGraphicsScene;
+class QPainter;
 
 class PointLayer : public Layer
 {
@@ -52,9 +53,11 @@ public:
     void setSymbol(PointSymbol symbol);
     void setLabelField(const QString &field);
     void setLabelSize(double size);
+    void paintPointSymbol(QPainter *painter, int index, bool showSelection) const;
 
     void setEditMode(bool enabled);
     bool editMode() const { return m_editMode; }
+    bool canEdit() const { return m_editMode && isActive(); }
     bool usesAggregateRendering() const;
     int fastPreviewLimit() const { return m_fastPreviewLimit; }
     void setActive(bool active) override;
@@ -78,6 +81,7 @@ public:
     void deleteSelectedPoints();
 
 signals:
+    void editStateChanged();
     void selectionChanged();
     void collectionChanged();
 
@@ -87,9 +91,16 @@ private slots:
     void onPointDeleted(int index);
 
 private:
+    struct SymbolAppearance {
+        double size;
+        QColor color;
+        bool selected;
+    };
+    SymbolAppearance symbolAppearance(int index, bool showSelection) const;
     bool rebuildItems(QGraphicsScene *scene, bool allowCancel = false);
     void applyStyleToItems();
     void applyStyleToPointItem(int index);
+    void updateItemInteraction();
     QString labelTextForPoint(int index) const;
     QColor selectionColor() const;
     void clearPointItems();
