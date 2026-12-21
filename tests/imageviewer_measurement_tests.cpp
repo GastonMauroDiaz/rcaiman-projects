@@ -7,6 +7,7 @@
 #include "imagelayer.h"
 #include "measurementradiuscontrol.h"
 #include "navigatorwindow.h"
+#include "comparisonwindow.h"
 #include "tiffwriter.h"
 #include "tiffreader.h"
 #include "layer.h"
@@ -16,13 +17,17 @@
 
 #include <QApplication>
 #include <QDebug>
+#include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDoubleSpinBox>
+#include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QGraphicsScene>
 #include <QGraphicsPixmapItem>
 #include <QImage>
 #include <QMainWindow>
+#include <QMenu>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -93,6 +98,407 @@ bool check(bool condition, const char *message)
     if (!condition)
         qCritical() << message;
     return condition;
+}
+
+bool autoloadContextMenuChecks()
+{
+    ImageViewer viewer;
+    viewer.resize(400, 300);
+    viewer.show();
+    QApplication::processEvents();
+    int requests = 0;
+    int otherRequests = 0;
+    QObject::connect(&viewer, &ImageViewer::autoloadRequested, [&]() { ++requests; });
+    QObject::connect(&viewer, &ImageViewer::reloadRequested, [&]() { ++otherRequests; });
+    QObject::connect(&viewer, &ImageViewer::closeRequested, [&]() { ++otherRequests; });
+    bool menuValid = false;
+    const auto openMenu = [&](bool available) {
+        viewer.setAutoloadAvailable(available);
+        menuValid = false;
+        QTimer::singleShot(0, [&]() {
+            auto *menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu)
+                return;
+            const auto actions = menu->actions();
+            menuValid = actions.size() == 3 && actions[0]->text() == "Close panel"
+                && actions[1]->text() == "Reload" && actions[2]->text() == "Autoload"
+                && actions[2]->isEnabled() == available;
+            if (menuValid && available) {
+                menu->setActiveAction(actions[2]);
+                QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(menu, &enter);
+            } else {
+                menu->close();
+            }
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(40, 40),
+                               viewer.viewport()->mapToGlobal(QPoint(40, 40)));
+        QApplication::sendEvent(viewer.viewport(), &event);
+        return menuValid;
+    };
+    return check(openMenu(false) && requests == 0 && openMenu(true)
+                 && requests == 1 && otherRequests == 0,
+                 "Context-menu Autoload must reflect availability and request only Autoload");
+}
+
+bool layerInsertionChecks()
+{
+    QTemporaryDir directory;
+    QFile csv(directory.filePath("points.csv"));
+    if (!csv.open(QIODevice::WriteOnly) || csv.write("x,y_down\n10.5,12.5\n") < 0)
+        return false;
+    csv.close();
+    RasterData raster;
+    raster.allocate(50, 40, 1, RasterData::DataType::UInt8);
+    std::memset(raster.rawData().data(), 1, raster.rawData().size());
+    const QString maskPath = directory.filePath("mask.tif");
+    QString error;
+    if (!TiffWriter::write(maskPath, raster, &error))
+        return false;
+    ImageViewer viewer;
+    auto *manager = viewer.layerManager();
+    auto *mask = new ImageLayer(maskPath);
+    manager->addLayer(mask);
+    viewer.setCoordinateReferenceImage(mask);
+    viewer.setMaskEditEnabled(true);
+    auto *points = new PointLayer(csv.fileName(), viewer.scene());
+    manager->addLayer(points);
+    viewer.setPointEditEnabled(true);
+    points->setSelectedPointIndices({0}, 0);
+    int activeChanges = 0;
+    QObject::connect(manager, &LayerManager::activeLayerChanged,
+                     [&](Layer *) { ++activeChanges; });
+    auto *inserted = new CanvasLayer;
+    if (!check(manager->insertLayer(1, inserted, false)
+               && manager->layerAt(0) == points && manager->layerAt(1) == inserted
+               && manager->layerAt(2) == mask && manager->activeLayer() == points
+               && activeChanges == 0 && points->editMode() && points->canEdit()
+               && points->selectedPointIndices() == QSet<int>{0}
+               && mask->binaryMaskEditMode() && viewer.coordinateReferenceImage() == mask
+               && QFile::exists(csv.fileName() + ".bak") && QFile::exists(maskPath + ".bak"),
+               "Non-activating insertion must preserve order, reference, point selection and both edit backups"))
+        return false;
+    class CancelledLayer : public CanvasLayer {
+    public:
+        bool lastBuildCanceled() const override { return true; }
+    };
+    if (!check(!manager->insertLayer(0, new CancelledLayer, false)
+               && manager->layerCount() == 3 && manager->activeLayer() == points
+               && activeChanges == 0, "Cancelled insertion must leave existing layers untouched"))
+        return false;
+    auto *normal = new CanvasLayer;
+    manager->addLayer(normal);
+    return check(manager->activeLayer() == normal && manager->layerAt(0) == normal
+                 && activeChanges == 1, "Normal Add layer must retain its existing activation behavior");
+}
+
+bool comparisonLayerNameChecks()
+{
+    QTemporaryDir directory;
+    const QString firstDirectory = directory.filePath("img_l0");
+    const QString secondDirectory = directory.filePath("mask_l0");
+    const QString thirdDirectory = directory.filePath("other");
+    if (!directory.isValid() || !QDir().mkpath(firstDirectory)
+        || !QDir().mkpath(secondDirectory) || !QDir().mkpath(thirdDirectory))
+        return false;
+    RasterData raster;
+    raster.allocate(8, 8, 1, RasterData::DataType::UInt8);
+    raster.rawData().fill(0);
+    QString error;
+    const QString firstPath = QDir(firstDirectory).filePath("same.tif");
+    const QString secondPath = QDir(secondDirectory).filePath("same.tif");
+    const QString thirdPath = QDir(thirdDirectory).filePath("unique.tif");
+    for (const auto &path : {firstPath, secondPath, thirdPath}) {
+        if (!TiffWriter::write(path, raster, &error))
+            return false;
+    }
+    ImageViewer viewer;
+    auto *manager = viewer.layerManager();
+    auto *first = new ImageLayer(firstPath);
+    manager->addLayer(first);
+    ComparisonWindow comparison;
+    comparison.setViewer(&viewer);
+    auto *combo = comparison.findChild<QComboBox*>("ComparisonImage");
+    if (!check(combo && combo->count() == 1 && combo->currentText() == "same.tif",
+               "Unique filenames must retain the layer name used by Layers"))
+        return false;
+    auto *second = new ImageLayer(secondPath);
+    manager->addLayer(second);
+    if (!check(combo->count() == 2 && combo->findText("img_l0/same.tif") >= 0
+               && combo->findText("mask_l0/same.tif") >= 0
+               && combo->currentText() == "img_l0/same.tif"
+               && manager->displayName(first) == "img_l0/same.tif"
+               && manager->displayName(second) == "mask_l0/same.tif",
+               "Repeated TIFF basenames must include their collection folder, without changing the chosen image"))
+        return false;
+    combo->setCurrentIndex(combo->findText("mask_l0/same.tif"));
+    auto *third = new ImageLayer(thirdPath);
+    manager->addLayer(third);
+    third->rename("Renamed unique layer");
+    if (!check(combo->findText("Renamed unique layer") >= 0
+               && combo->currentText() == "mask_l0/same.tif"
+               && combo->currentData(Qt::ToolTipRole).toString() == secondPath,
+               "Names of unselected layers must refresh while selection and full-path tooltips remain intact"))
+        return false;
+    manager->moveLayer(manager->indexOf(second), 0);
+    if (!check(combo->currentIndex() == 0 && combo->currentText() == "mask_l0/same.tif",
+               "Reordering layers must preserve the selected comparison image by identity"))
+        return false;
+    manager->removeLayer(manager->indexOf(first));
+    if (!check(combo->currentText() == "same.tif",
+               "A surviving filename must return to the normal label when it is no longer ambiguous"))
+        return false;
+    second->rename("Renamed selected layer");
+    return check(combo->currentText() == "Renamed selected layer"
+                 && manager->displayName(second) == combo->currentText()
+                 && manager->displayName(nullptr).isEmpty(),
+                 "The selected comparison label must follow the same naming rule as Layers");
+}
+
+bool comparisonWindowChecks(const QString &screenshotPath)
+{
+    QTemporaryDir directory;
+    RasterData raster;
+    raster.allocate(1024, 768, 3, RasterData::DataType::UInt8);
+    auto *bytes = reinterpret_cast<quint8*>(raster.rawData().data());
+    for (int y = 0; y < 768; ++y) {
+        for (int x = 0; x < 1024; ++x) {
+            const int offset = y * 1024 + x;
+            bytes[offset] = static_cast<quint8>((x / 16 * 31) % 251);
+            bytes[1024 * 768 + offset] = static_cast<quint8>((y / 16 * 47) % 251);
+            bytes[2 * 1024 * 768 + offset] = static_cast<quint8>(((x / 16 + y / 16) * 59) % 251);
+        }
+    }
+    QString error;
+    const QString firstPath = directory.filePath("first.tif");
+    const QString secondPath = directory.filePath("second.tif");
+    if (!directory.isValid() || !TiffWriter::write(firstPath, raster, &error)
+        || !TiffWriter::write(secondPath, raster, &error))
+        return false;
+    QMainWindow host;
+    auto *viewer = new ImageViewer;
+    host.setCentralWidget(viewer);
+    host.resize(820, 650);
+    host.move(80, 60);
+    auto *first = new ImageLayer(firstPath);
+    auto *second = new ImageLayer(secondPath);
+    auto configure = [](ImageLayer *layer) {
+        auto style = layer->style().render;
+        style.mode = RasterRenderMode::Rgb;
+        style.redBand = 0;
+        style.greenBand = 1;
+        style.blueBand = 2;
+        style.tailTrim = false;
+        style.manualRangeEnabled = true;
+        style.manualMin = 0;
+        style.manualMax = 255;
+        layer->setRenderStyle(style);
+    };
+    auto *manager = viewer->layerManager();
+    manager->addLayer(first);
+    manager->addLayer(second);
+    configure(first);
+    configure(second);
+    second->pixmapItem()->setPos(37, 21);
+    second->pixmapItem()->setScale(0.9);
+    second->pixmapItem()->setOffset(7, 9);
+    manager->setVisibility(manager->indexOf(second), false);
+    viewer->setCoordinateReferenceImage(first);
+    QFile csv(directory.filePath("points.csv"));
+    if (!csv.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray originalCsv = "x,y_down\n200.5,200.5\n";
+    csv.write(originalCsv);
+    csv.close();
+    auto *points = new PointLayer(csv.fileName(), viewer->scene());
+    manager->addLayer(points);
+    viewer->setPointEditEnabled(true);
+    host.show();
+    viewer->setZoomPercent(200);
+    viewer->centerOn(450, 350);
+    ComparisonWindow comparison(&host);
+    comparison.setViewer(viewer);
+    comparison.resize(360, 300);
+    comparison.show();
+    QApplication::processEvents();
+    auto *combo = comparison.findChild<QComboBox*>("ComparisonImage");
+    auto *canvas = comparison.findChild<QWidget*>("ComparisonCanvas");
+    const auto placeCanvas = [&](const QPoint &global) {
+        comparison.move(comparison.pos() + global - canvas->mapToGlobal(QPoint()));
+        QApplication::processEvents();
+    };
+    const auto verify = [&](ImageViewer *sourceViewer, ImageLayer *sourceLayer) {
+        QApplication::processEvents();
+        const QImage actual = canvas->grab().toImage();
+        const qreal dpr = canvas->devicePixelRatioF();
+        const QPointF origin = canvas->mapToGlobal(QPoint());
+        const QPointF viewportOrigin = sourceViewer->viewport()->mapToGlobal(QPoint());
+        const QRectF exposed = sourceViewer->exposedViewportRect();
+        const auto *item = sourceLayer ? sourceLayer->pixmapItem() : nullptr;
+        const QPixmap pixmap = item ? item->pixmap() : QPixmap();
+        const QImage pixels = pixmap.toImage();
+        int checked = 0;
+        int white = 0;
+        for (int y = 9; y < actual.height(); y += 23) {
+            for (int x = 9; x < actual.width(); x += 29) {
+                QColor expected(Qt::white);
+                const QPointF viewportPoint = origin + QPointF((x + 0.5) / dpr, (y + 0.5) / dpr)
+                    - viewportOrigin;
+                if (item && exposed.contains(viewportPoint)) {
+                    const QPointF scene = sourceViewer->viewportTransform().inverted().map(viewportPoint);
+                    const QPointF pixel = (item->mapFromScene(scene) - item->offset()) * pixmap.devicePixelRatioF();
+                    const int col = static_cast<int>(std::floor(pixel.x()));
+                    const int row = static_cast<int>(std::floor(pixel.y()));
+                    if (col >= 0 && row >= 0 && col < pixels.width() && row < pixels.height()) {
+                        // Avoid nearest-neighbor boundaries while testing fractional transforms.
+                        if (col % 16 < 2 || col % 16 > 13 || row % 16 < 2 || row % 16 > 13)
+                            continue;
+                        expected = pixels.pixelColor(col, row);
+                    }
+                }
+                if (actual.pixelColor(x, y) != expected) {
+                    qCritical() << "Comparison pixel mismatch" << x << y
+                                << actual.pixelColor(x, y) << expected;
+                    return false;
+                }
+                ++checked;
+                white += expected == QColor(Qt::white);
+            }
+        }
+        return checked > 20 && (sourceLayer || white == checked);
+    };
+    const QTransform originalTransform = viewer->viewTransform();
+    const QPointF originalCenter = viewer->viewCenter();
+    if (!check(combo && canvas && combo->count() == 2 && comparison.parentWidget() == &host
+               && comparison.windowType() == Qt::Tool
+               && !comparison.windowFlags().testFlag(Qt::FramelessWindowHint)
+               && !comparison.windowFlags().testFlag(Qt::WindowStaysOnTopHint),
+               "Comparison must use an owned native window with all loaded images in its selector"))
+        return false;
+    placeCanvas(viewer->viewport()->mapToGlobal(QPoint(150, 120)));
+    combo->setCurrentIndex(combo->findText(second->name()));
+    if (!check(verify(viewer, second) && !second->isVisible() && points->canEdit()
+               && manager->activeLayer() == points && viewer->coordinateReferenceImage() == first,
+               "A hidden comparison image must align in screen coordinates without changing Layers or reference"))
+        return false;
+    comparison.move(comparison.pos() + QPoint(37, -19));
+    comparison.resize(410, 330);
+    if (!check(verify(viewer, second) && viewer->viewTransform() == originalTransform
+               && viewer->viewCenter() == originalCenter,
+               "Moving or resizing Comparison must reveal a new crop, never recenter or navigate the viewer"))
+        return false;
+    viewer->centerOn(500, 400);
+    viewer->setZoomPercent(150);
+    if (!check(verify(viewer, second), "Comparison must follow viewer pan and zoom"))
+        return false;
+    class PaintCounter : public QObject {
+    public:
+        int paints = 0;
+        bool eventFilter(QObject *, QEvent *event) override {
+            if (event->type() == QEvent::Paint)
+                ++paints;
+            return false;
+        }
+    } counter;
+    canvas->installEventFilter(&counter);
+    for (const QPoint &step : {QPoint(3, 0), QPoint(-2, 4), QPoint(0, -3)}) {
+        const int before = counter.paints;
+        comparison.move(comparison.pos() + step);
+        if (!check(counter.paints > before,
+                   "Moving Comparison must repaint its canvas before returning to the event loop"))
+            return false;
+    }
+    if (!check(verify(viewer, second),
+               "Immediate Comparison repaints must preserve alignment after direction changes"))
+        return false;
+    comparison.hide();
+    const int hiddenPaints = counter.paints;
+    comparison.move(comparison.pos() + QPoint(5, 3));
+    if (!check(counter.paints == hiddenPaints,
+               "Moving a hidden Comparison must not paint its canvas"))
+        return false;
+    comparison.show();
+    QApplication::processEvents();
+    counter.paints = 0;
+    host.move(host.pos() + QPoint(40, 25));
+    QApplication::processEvents();
+    if (!check(counter.paints > 0 && verify(viewer, second),
+               "Moving the main window must invalidate the globally anchored comparison crop"))
+        return false;
+    second->setRenderBand(2);
+    second->setRenderMode(RasterRenderMode::SingleBand);
+    if (!check(verify(viewer, second), "Comparison must use the selected layer's latest rendering"))
+        return false;
+    placeCanvas(viewer->viewport()->mapToGlobal(QPoint(-90, -70)));
+    if (!check(verify(viewer, second)
+               && canvas->grab().toImage().pixelColor(5, 5) == QColor(Qt::white),
+               "Comparison must paint white outside the exposed viewer, without restricting its movement"))
+        return false;
+    viewer->centerOn(0, 0);
+    placeCanvas(viewer->viewport()->mapToGlobal(QPoint()));
+    if (!check(verify(viewer, second)
+               && canvas->grab().toImage().pixelColor(5, 5) == QColor(Qt::white),
+               "Pixels outside the selected image must also remain white"))
+        return false;
+    if (!screenshotPath.isEmpty()) {
+        comparison.grab().save(screenshotPath);
+        host.grab().save(screenshotPath + ".viewer.png");
+    }
+    host.takeCentralWidget();
+    auto *split = new ViewerSplitter;
+    host.setCentralWidget(split);
+    split->addViewer(viewer);
+    auto *right = new ImageViewer;
+    right->layerManager()->addLayer(new ImageLayer(firstPath));
+    split->addViewer(right);
+    split->setSizes({300, 500});
+    QApplication::processEvents();
+    placeCanvas(viewer->viewport()->mapToGlobal(QPoint(180, 80)));
+    if (!check(verify(viewer, second)
+               && canvas->grab().toImage().pixelColor(canvas->grab().width() - 5, 50) == QColor(Qt::white),
+               "Comparison must reveal only its source split panel, not the adjacent panel"))
+        return false;
+    split->setSwipeEnabled(true);
+    split->setSizes({280, 520});
+    QApplication::processEvents();
+    placeCanvas(split->widget(0)->mapToGlobal(QPoint(160, 80)));
+    if (!check(verify(viewer, second)
+               && canvas->grab().toImage().pixelColor(canvas->grab().width() - 5, 50) == QColor(Qt::white),
+               "Comparison must clip to the exposed Swipe panel rather than its hidden full-width canvas"))
+        return false;
+    split->removeViewer(right);
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QApplication::processEvents();
+    manager->removeLayer(manager->indexOf(second));
+    if (!check(combo->count() == 1 && verify(viewer, first),
+               "Removing the selected image must select a surviving image without stale pointers"))
+        return false;
+    manager->removeLayer(manager->indexOf(first));
+    if (!check(!combo->isEnabled() && verify(viewer, nullptr) && points->canEdit()
+               && points->collection().recordCount() == 1 && QFile::exists(csv.fileName() + ".bak"),
+               "Removing all images must leave a white comparison without ending point editing"))
+        return false;
+    QMainWindow otherHost;
+    auto *otherViewer = new ImageViewer;
+    otherHost.setCentralWidget(otherViewer);
+    otherHost.resize(700, 500);
+    otherHost.move(350, 100);
+    auto *otherImage = new ImageLayer(secondPath);
+    otherViewer->layerManager()->addLayer(otherImage);
+    configure(otherImage);
+    otherHost.show();
+    otherViewer->setZoomPercent(100);
+    comparison.setViewer(otherViewer);
+    placeCanvas(otherViewer->viewport()->mapToGlobal(QPoint(50, 50)));
+    delete host.takeCentralWidget();
+    if (!check(combo->count() == 1 && verify(otherViewer, otherImage),
+               "Changing viewers must detach the old geometry and image connections"))
+        return false;
+    delete otherHost.takeCentralWidget();
+    QApplication::processEvents();
+    const QImage empty = canvas->grab().toImage();
+    return check(!combo->isEnabled() && empty.pixelColor(empty.width() / 2, empty.height() / 2) == QColor(Qt::white),
+                 "Destroying the current viewer must clear Comparison safely");
 }
 
 bool navigatorChecks(const QString &screenshotPath)
@@ -1714,6 +2120,14 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     app.setFont(QFont(QStringLiteral("Segoe UI"), 9));
+    if (!autoloadContextMenuChecks())
+        return 48;
+    if (!layerInsertionChecks())
+        return 47;
+    if (!comparisonLayerNameChecks())
+        return 46;
+    if (!comparisonWindowChecks(argc > 1 ? QString::fromLocal8Bit(argv[1]) + ".comparison.png" : QString()))
+        return 45;
     if (!navigatorChecks(argc > 1 ? QString::fromLocal8Bit(argv[1]) + ".navigator.png" : QString()))
         return 41;
     if (!navigatorPanChecks())

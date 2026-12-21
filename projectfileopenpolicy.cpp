@@ -3,8 +3,10 @@
 
 #include "projectfileopenpolicy.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QStringList>
+#include <QUrl>
 
 ProjectFileOpenPolicy::Action ProjectFileOpenPolicy::doubleClickAction(
     const QFileInfo &info)
@@ -31,4 +33,15 @@ ProjectFileOpenPolicy::Action ProjectFileOpenPolicy::doubleClickAction(
         return Action::ConfirmExternal;
 
     return Action::OpenExternal;
+}
+
+QString ProjectFileOpenPolicy::droppedProjectRoot(const QList<QUrl> &urls)
+{
+    if (urls.size() != 1 || !urls.first().isLocalFile())
+        return {};
+    const QFileInfo folder(urls.first().toLocalFile());
+    if (!folder.isDir()
+        || !QFileInfo(QDir(folder.absoluteFilePath()).filePath("project.yaml")).isFile())
+        return {};
+    return folder.absoluteFilePath();
 }

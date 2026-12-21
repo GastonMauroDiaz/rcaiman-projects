@@ -27,6 +27,7 @@
 #include "viewersplitter.h"
 #include "measurementradiuscontrol.h"
 #include "navigatorwindow.h"
+#include "comparisonwindow.h"
 #include "layersdock.h"
 #include "layermanager.h"
 #include "layer.h"
@@ -118,6 +119,7 @@
 #include <QSizePolicy>
 #include <QSaveFile>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QStyle>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -145,6 +147,20 @@ enum class ProjectExplorerSortMode {
     Name = 0,
     Type = 1
 };
+
+QIcon comparisonWindowIcon()
+{
+    QPixmap pixmap(48, 48);
+    pixmap.setDevicePixelRatio(2.0);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor("#4b5563"), 1.4));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(QRectF(2, 4, 20, 16));
+    painter.drawRect(QRectF(7, 8, 10, 8));
+    return QIcon(pixmap);
+}
 
 QIcon measurementIcon()
 {
@@ -2754,7 +2770,9 @@ DroppedArtifactBatch classifyDroppedArtifacts(const QList<QUrl> &urls)
         }
 
         const QString suffix = QFileInfo(path).suffix().toLower();
-        if (isTiffSuffix(suffix))
+        if (QFileInfo(path).isDir())
+            batch.unsupportedPaths.append(path);
+        else if (isTiffSuffix(suffix))
             batch.tiffPaths.append(path);
         else if (isCsvSuffix(suffix))
             batch.csvPaths.append(path);
@@ -2957,6 +2975,34 @@ bool collectionStyleMatchesKind(const CollectionStyleData &style,
     return false;
 }
 
+Layer *createAutoloadLayer(const AutoloadCandidate &candidate, ImageViewer *viewer)
+{
+    CollectionStyleResolver styles;
+    Layer *layer = nullptr;
+    if (candidate.layerKind == AutoloadLayerKind::Image) {
+        auto *image = new ImageLayer(candidate.filePath);
+        if (image->rasterData().isNull()) {
+            delete image;
+            return nullptr;
+        }
+        image->setStyle(styles.imageStyle(candidate.collection, image->rasterData()));
+        layer = image;
+    } else {
+        auto *points = new PointLayer(candidate.filePath, viewer->scene());
+        if (!points->collection().isValid()) {
+            delete points;
+            return nullptr;
+        }
+        points->setStyle(styles.pointStyle(candidate.collection, points->collection().recordCount()));
+        layer = points;
+    }
+    if (!candidate.collection.dirName.isEmpty()) {
+        layer->rename(QStringLiteral("%1/%2").arg(candidate.collection.dirName,
+                      QFileInfo(candidate.filePath).fileName()));
+    }
+    return layer;
+}
+
 }
 
 MainWindow::MainWindow(QWidget *parent)
@@ -3059,6 +3105,9 @@ MainWindow::MainWindow(QWidget *parent)
         style()->standardIcon(QStyle::SP_TitleBarMaxButton)));
     connect(ui->actionNavigator, &QAction::toggled,
             this, &MainWindow::onNavigatorToggled);
+    ui->actionComparisonWindow->setIcon(comparisonWindowIcon());
+    connect(ui->actionComparisonWindow, &QAction::toggled,
+            this, &MainWindow::onComparisonWindowToggled);
     ui->actionMeasureDistance->setIcon(measurementIcon());
     ui->actionMeasurementCircle->setIcon(measurementCircleIcon());
     ui->actionEditPoints->setToolTip(ShortcutText::editPointsTooltip());
@@ -3590,6 +3639,9 @@ MainWindow::MainWindow(QWidget *parent)
             ui->actionSyncSplitZoom, &QAction::setChecked);
     updateSyncControls(nullptr);
 
+    connect(ui->actionAutoload, &QAction::triggered, this, [this]() {
+        autoloadViewerLayers(currentImageViewer());
+    });
     connect(ui->actionResetWindowLayout,
             &QAction::triggered,
             this,
@@ -3768,6 +3820,10 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     closeAttributeTables();
+    if (m_comparisonWindow) {
+        disconnect(m_comparisonWindow, nullptr, this, nullptr);
+        delete m_comparisonWindow;
+    }
     if (m_navigatorWindow) {
         disconnect(m_navigatorWindow, nullptr, this, nullptr);
         delete m_navigatorWindow;
@@ -3781,6 +3837,7 @@ void MainWindow::createViewerEmptyState()
         return;
 
     m_viewerEmptyState = new QWidget(ui->dockViewerContents);
+    m_viewerEmptyState->setObjectName("ViewerEmptyState");
     m_viewerEmptyState->setAcceptDrops(true);
     m_viewerEmptyState->installEventFilter(this);
     m_viewerEmptyState->setSizePolicy(
@@ -3790,11 +3847,16 @@ void MainWindow::createViewerEmptyState()
     outerLayout->setContentsMargins(48, 48, 48, 48);
     outerLayout->addStretch(1);
 
-    auto *contentLayout = new QVBoxLayout();
+    auto *content = new QWidget(m_viewerEmptyState);
+    content->setObjectName("ViewerEmptyStateContent");
+    content->setAttribute(Qt::WA_TransparentForMouseEvents);
+    content->setMaximumWidth(520);
+    content->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    auto *contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
     contentLayout->setSpacing(10);
-    contentLayout->setAlignment(Qt::AlignCenter);
 
-    m_viewerEmptyTitle = new QLabel(m_viewerEmptyState);
+    m_viewerEmptyTitle = new QLabel(content);
     QFont titleFont = m_viewerEmptyTitle->font();
     titleFont.setPointSize(titleFont.pointSize() + 4);
     m_viewerEmptyTitle->setFont(titleFont);
@@ -3803,7 +3865,7 @@ void MainWindow::createViewerEmptyState()
     m_viewerEmptyTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     contentLayout->addWidget(m_viewerEmptyTitle);
 
-    auto *rule = new QFrame(m_viewerEmptyState);
+    auto *rule = new QFrame(content);
     rule->setFrameShape(QFrame::HLine);
     rule->setFrameShadow(QFrame::Plain);
     rule->setFixedWidth(360);
@@ -3811,7 +3873,7 @@ void MainWindow::createViewerEmptyState()
     rule->setAttribute(Qt::WA_TransparentForMouseEvents);
     contentLayout->addWidget(rule, 0, Qt::AlignCenter);
 
-    m_viewerEmptyBody = new QLabel(m_viewerEmptyState);
+    m_viewerEmptyBody = new QLabel(content);
     m_viewerEmptyBody->setWordWrap(true);
     m_viewerEmptyBody->setTextFormat(Qt::RichText);
     m_viewerEmptyBody->setAlignment(Qt::AlignLeft);
@@ -3822,14 +3884,14 @@ void MainWindow::createViewerEmptyState()
 
     contentLayout->addSpacing(22);
 
-    m_viewerQuickTitle = new QLabel(m_viewerEmptyState);
+    m_viewerQuickTitle = new QLabel(content);
     m_viewerQuickTitle->setFont(titleFont);
     m_viewerQuickTitle->setAlignment(Qt::AlignCenter);
     m_viewerQuickTitle->setStyleSheet("color: #6f7782;");
     m_viewerQuickTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     contentLayout->addWidget(m_viewerQuickTitle);
 
-    m_viewerQuickRule = new QFrame(m_viewerEmptyState);
+    m_viewerQuickRule = new QFrame(content);
     m_viewerQuickRule->setFrameShape(QFrame::HLine);
     m_viewerQuickRule->setFrameShadow(QFrame::Plain);
     m_viewerQuickRule->setFixedWidth(360);
@@ -3837,7 +3899,7 @@ void MainWindow::createViewerEmptyState()
     m_viewerQuickRule->setAttribute(Qt::WA_TransparentForMouseEvents);
     contentLayout->addWidget(m_viewerQuickRule, 0, Qt::AlignCenter);
 
-    m_viewerQuickBody = new QLabel(m_viewerEmptyState);
+    m_viewerQuickBody = new QLabel(content);
     m_viewerQuickBody->setWordWrap(true);
     m_viewerQuickBody->setTextFormat(Qt::RichText);
     m_viewerQuickBody->setAlignment(Qt::AlignLeft);
@@ -3848,7 +3910,7 @@ void MainWindow::createViewerEmptyState()
 
     contentLayout->addSpacing(22);
 
-    m_viewerShortcutsTitle = new QLabel(m_viewerEmptyState);
+    m_viewerShortcutsTitle = new QLabel(content);
     m_viewerShortcutsTitle->setText("Interaction shortcuts");
     m_viewerShortcutsTitle->setFont(titleFont);
     m_viewerShortcutsTitle->setAlignment(Qt::AlignCenter);
@@ -3856,7 +3918,7 @@ void MainWindow::createViewerEmptyState()
     m_viewerShortcutsTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     contentLayout->addWidget(m_viewerShortcutsTitle);
 
-    auto *shortcutsRule = new QFrame(m_viewerEmptyState);
+    auto *shortcutsRule = new QFrame(content);
     shortcutsRule->setFrameShape(QFrame::HLine);
     shortcutsRule->setFrameShadow(QFrame::Plain);
     shortcutsRule->setFixedWidth(360);
@@ -3864,7 +3926,7 @@ void MainWindow::createViewerEmptyState()
     shortcutsRule->setAttribute(Qt::WA_TransparentForMouseEvents);
     contentLayout->addWidget(shortcutsRule, 0, Qt::AlignCenter);
 
-    m_viewerShortcutsBody = new QLabel(m_viewerEmptyState);
+    m_viewerShortcutsBody = new QLabel(content);
     m_viewerShortcutsBody->setText(
         ShortcutText::interactionShortcutsSummaryHtml());
     m_viewerShortcutsBody->setWordWrap(true);
@@ -3875,7 +3937,12 @@ void MainWindow::createViewerEmptyState()
     m_viewerShortcutsBody->setAttribute(Qt::WA_TransparentForMouseEvents);
     contentLayout->addWidget(m_viewerShortcutsBody);
 
-    outerLayout->addLayout(contentLayout);
+    // Measure wrapped text at the centered column's actual width, not the full viewer width.
+    auto *centeredContent = new QHBoxLayout();
+    centeredContent->addStretch();
+    centeredContent->addWidget(content);
+    centeredContent->addStretch();
+    outerLayout->addLayout(centeredContent);
     outerLayout->addStretch(2);
 
     ui->dockViewerLayout->addWidget(m_viewerEmptyState);
@@ -3910,6 +3977,7 @@ void MainWindow::updateViewerEmptyState()
             "<ul>"
             "<li><b>Project &gt; New...</b></li>"
             "<li><b>Project &gt; Open...</b></li>"
+            "<li>Drag a project folder here to open it.</li>"
             "<li><b>Help &gt; Example projects...</b></li>"
             "</ul>");
         m_viewerQuickTitle->setText("Quick view without creating a project");
@@ -5543,6 +5611,8 @@ void MainWindow::onProjectTreeContextMenu(const QPoint &position)
                        canPasteStyle]() {
                     if (!canPasteStyle)
                         return;
+                    const ProjectExplorerViewState viewState =
+                        projectExplorerViewState();
                     QString errorMessage;
                     if (!CollectionStyleFile::save(
                             selectedCollection.dirPath,
@@ -5555,6 +5625,15 @@ void MainWindow::onProjectTreeContextMenu(const QPoint &position)
                     }
                     m_projectFileSystemModel->refreshDirectory(
                         selectedCollection.dirPath);
+                    QTimer::singleShot(0, this, [this, viewState,
+                        directory = selectedCollection.dirPath]() {
+                        const QModelIndex sourceIndex =
+                            m_projectFileSystemModel->index(directory);
+                        const QModelIndex proxyIndex = projectProxyIndex(sourceIndex);
+                        if (proxyIndex.isValid())
+                            ui->projectTree->setCurrentIndex(proxyIndex);
+                        restoreProjectExplorerViewState(viewState);
+                    });
                     statusBar()->showMessage(
                         QStringLiteral("Pasted %1 collection style to %2")
                             .arg(selectedStyleKind,
@@ -5668,13 +5747,35 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         || watched == ui->workspaceTabs
         || (ui->workspaceTabs && watched == ui->workspaceTabs->tabBar());
     if (viewerDropArea) {
+        if (watched == m_viewerEmptyState
+            && (event->type() == QEvent::DragEnter
+                || event->type() == QEvent::DragMove
+                || event->type() == QEvent::Drop)) {
+            auto *drop = static_cast<QDropEvent*>(event);
+            const QString root = ProjectFileOpenPolicy::droppedProjectRoot(
+                drop->mimeData()->urls());
+            if (!root.isEmpty()) {
+                if (!canOpenDroppedProject() || !(drop->possibleActions() & Qt::CopyAction)) {
+                    drop->ignore();
+                } else {
+                    // Opening a project must never ask the drag source to remove its folder.
+                    drop->setDropAction(Qt::CopyAction);
+                    drop->accept();
+                    if (event->type() == QEvent::Drop)
+                        openDroppedProject(root);
+                }
+                return true;
+            }
+        }
         if (event->type() == QEvent::DragEnter) {
             dragEnterEvent(static_cast<QDragEnterEvent*>(event));
             return true;
         }
         if (event->type() == QEvent::DragMove) {
             auto *dragEvent = static_cast<QDragMoveEvent*>(event);
-            if (dragEvent->mimeData()->hasUrls())
+            const auto batch = classifyDroppedArtifacts(dragEvent->mimeData()->urls());
+            if ((!batch.tiffPaths.isEmpty() || !batch.csvPaths.isEmpty())
+                && batch.unsupportedPaths.isEmpty())
                 dragEvent->acceptProposedAction();
             else
                 dragEvent->ignore();
@@ -6451,6 +6552,10 @@ void MainWindow::onWorkspaceTabChanged(int index)
 
 void MainWindow::onActiveViewerChanged(ImageViewer *viewer)
 {
+    const bool autoloadAvailable = canAutoloadViewer(viewer);
+    ui->actionAutoload->setEnabled(autoloadAvailable);
+    if (viewer)
+        viewer->setAutoloadAvailable(autoloadAvailable);
     const QSignalBlocker editBlocker(ui->actionEditPoints);
     updateActiveViewerIndicators();
     updateSyncControls(viewer);
@@ -6627,6 +6732,46 @@ void MainWindow::updateNavigatorPointLayer()
         && table->imageViewer() == currentImageViewer() ? table->pointLayer() : nullptr);
 }
 
+void MainWindow::onComparisonWindowToggled(bool)
+{
+    updateComparisonWindow(currentImageViewer());
+}
+
+void MainWindow::updateComparisonWindow(ImageViewer *viewer)
+{
+    const bool hasImages = viewer && !viewer->imageLayers().isEmpty();
+    ui->actionComparisonWindow->setEnabled(hasImages || ui->actionComparisonWindow->isChecked());
+    ui->actionComparisonWindow->setToolTip(hasImages
+        ? QStringLiteral("Show a spatially aligned comparison image in a floating window.")
+        : QStringLiteral("Open an image to use Comparison window."));
+    if (!ui->actionComparisonWindow->isChecked()) {
+        if (m_comparisonWindow) {
+            m_comparisonWindow->hide();
+            m_comparisonWindow->setViewer(viewer);
+        }
+        return;
+    }
+    if (!m_comparisonWindow) {
+        m_comparisonWindow = new ComparisonWindow(this);
+        connect(m_comparisonWindow, &ComparisonWindow::closed,
+            this, [this]() { ui->actionComparisonWindow->setChecked(false); });
+        QPoint position = viewer
+            ? viewer->viewport()->mapToGlobal(viewer->viewport()->rect().center() - QPoint(180, 140))
+            : mapToGlobal(QPoint(100, 100));
+        if (screen()) {
+            const QRect area = screen()->availableGeometry();
+            position.setX(qBound(area.left(), position.x(),
+                qMax(area.left(), area.right() - m_comparisonWindow->width() - 10)));
+            position.setY(qBound(area.top(), position.y(),
+                qMax(area.top(), area.bottom() - m_comparisonWindow->height() - 40)));
+        }
+        m_comparisonWindow->move(position);
+    }
+    m_comparisonWindow->setViewer(viewer);
+    if (!m_comparisonWindow->isVisible())
+        m_comparisonWindow->show();
+}
+
 void MainWindow::onNavigatorToggled(bool)
 {
     updateNavigator(currentImageViewer());
@@ -6729,6 +6874,7 @@ void MainWindow::splitViewer()
 
 void MainWindow::openImageAtPath(const QString &filePath)
 {
+    m_projectDropPending = false;
     const QFileInfo fi(filePath);
     const QString absolutePath = fi.absoluteFilePath();
 
@@ -6809,7 +6955,6 @@ bool MainWindow::loadImageIntoViewer(ImageViewer *viewer,
         candidates.prepend(fallback);
     }
 
-    CollectionStyleResolver styleResolver;
     int loadedImageCount = 0;
     const bool progressEnabled = showProgress && !candidates.isEmpty();
     if (progressEnabled) {
@@ -6830,35 +6975,13 @@ bool MainWindow::loadImageIntoViewer(ImageViewer *viewer,
                 candidateIndex - 1);
         }
 
-        Layer *layer = nullptr;
-        if (candidate.layerKind == AutoloadLayerKind::Image) {
-            auto *imageLayer = new ImageLayer(candidate.filePath);
-            if (imageLayer->rasterData().isNull()) {
-                qWarning() << "Autoload: could not load image" << candidate.filePath;
-                delete imageLayer;
-                continue;
-            }
-            imageLayer->setStyle(styleResolver.imageStyle(
-                candidate.collection, imageLayer->rasterData()));
-            layer = imageLayer;
+        Layer *layer = createAutoloadLayer(candidate, viewer);
+        if (!layer) {
+            qWarning() << "Autoload: could not load layer" << candidate.filePath;
+            continue;
+        }
+        if (candidate.layerKind == AutoloadLayerKind::Image)
             ++loadedImageCount;
-        } else {
-            auto *pointLayer = new PointLayer(candidate.filePath, viewer->scene());
-            if (!pointLayer->collection().isValid()) {
-                qWarning() << "Autoload: could not load points" << candidate.filePath;
-                delete pointLayer;
-                continue;
-            }
-            pointLayer->setStyle(styleResolver.pointStyle(
-                candidate.collection, pointLayer->collection().recordCount()));
-            layer = pointLayer;
-        }
-
-        if (!candidate.collection.dirName.isEmpty()) {
-            layer->rename(QStringLiteral("%1/%2")
-                              .arg(candidate.collection.dirName,
-                                   QFileInfo(candidate.filePath).fileName()));
-        }
         viewer->layerManager()->addLayer(layer);
 
         if (progressEnabled)
@@ -6899,6 +7022,7 @@ void MainWindow::configureViewer(ImageViewer *viewer)
     if (!viewer)
         return;
 
+    viewer->setAutoloadAvailable(canAutoloadViewer(viewer));
     connect(viewer, &ImageViewer::pixelInfoChanged,
             this, &MainWindow::updatePropertiesTable);
     connect(viewer, &ImageViewer::cursorCoordinateInfoChanged,
@@ -6978,6 +7102,9 @@ void MainWindow::configureViewer(ImageViewer *viewer)
                 if (viewer->primarySourcePath().isEmpty())
                     viewer->setPrimarySourcePath(
                         QFileInfo(path).absoluteFilePath());
+                viewer->setAutoloadAvailable(canAutoloadViewer(viewer));
+                if (viewer == currentImageViewer())
+                    updateProjectActions();
             });
     connect(viewer, &ImageViewer::closeRequested, this, [this, viewer]() {
         auto *v = qobject_cast<ImageViewer*>(sender());
@@ -7030,6 +7157,9 @@ void MainWindow::configureViewer(ImageViewer *viewer)
                     return;
                 reloadViewerLayers(v);
             });
+    connect(viewer, &ImageViewer::autoloadRequested, this, [this, viewer]() {
+        autoloadViewerLayers(viewer);
+    });
     refreshReloadableArtifactWatchers();
 }
 
@@ -7063,6 +7193,7 @@ void MainWindow::updateActiveViewerIndicators()
 
 void MainWindow::updateSyncControls(ImageViewer *viewer)
 {
+    updateComparisonWindow(viewer);
     updateNavigator(viewer);
     auto *splitter = ViewerSplitter::forViewer(viewer);
     const bool hasSplitSiblings = splitter && splitter->count() > 1;
@@ -7196,6 +7327,89 @@ QList<Layer*> MainWindow::reloadableLayersForPath(const QString &path) const
     }
 
     return result;
+}
+
+bool MainWindow::canAutoloadViewer(ImageViewer *viewer) const
+{
+    if (!m_project.isValid() || !viewer || viewer->primarySourcePath().isEmpty())
+        return false;
+    const QString directory = QFileInfo(viewer->primarySourcePath()).absolutePath();
+    const auto collections = Project::discoverCollections(m_project.rootPath());
+    for (const auto &collection : collections) {
+        if (collection.collectionClass == "preprocessed_image_collection"
+            && samePath(collection.dirPath, directory))
+            return true;
+    }
+    return false;
+}
+
+void MainWindow::autoloadViewerLayers(ImageViewer *viewer)
+{
+    if (!canAutoloadViewer(viewer) || !viewer->layerManager())
+        return;
+    const auto collections = Project::discoverCollections(m_project.rootPath());
+    const auto candidates = CollectionAutoloadResolver().resolve(
+        m_project.rootPath(), viewer->primarySourcePath(), collections);
+    LayerManager *manager = viewer->layerManager();
+    QSet<QString> loadedPaths;
+    for (int i = 0; i < manager->layerCount(); ++i)
+        loadedPaths.insert(normalizedArtifactPath(manager->layerAt(i)->sourcePath()));
+    QHash<QString, int> ranks;
+    QVector<AutoloadCandidate> missing;
+    for (int i = 0; i < candidates.size(); ++i) {
+        const QString path = normalizedArtifactPath(candidates[i].filePath);
+        ranks.insert(path, i);
+        if (!loadedPaths.contains(path))
+            missing.append(candidates[i]);
+    }
+    if (missing.isEmpty()) {
+        statusBar()->showMessage("No new related layers to autoload", 3000);
+        return;
+    }
+
+    const QTransform transform = viewer->viewTransform();
+    const QPointF center = viewer->viewCenter();
+    int added = 0;
+    int attempted = 0;
+    QStringList failures;
+    beginStatusProgress("Autoloading related layers", missing.size());
+    for (const auto &candidate : missing) {
+        updateStatusProgress(QString("Autoloading %1/%2: %3")
+            .arg(attempted + 1).arg(missing.size())
+            .arg(QFileInfo(candidate.filePath).fileName()), attempted);
+        ++attempted;
+        Layer *layer = createAutoloadLayer(candidate, viewer);
+        if (!layer) {
+            failures.append(candidate.filePath);
+            continue;
+        }
+        const QString path = normalizedArtifactPath(candidate.filePath);
+        const int rank = ranks.value(path);
+        int index = manager->layerCount();
+        // Merge into the autoload order without moving or activating existing layers.
+        for (int i = 0; i < manager->layerCount(); ++i) {
+            const QString existing = normalizedArtifactPath(manager->layerAt(i)->sourcePath());
+            if (ranks.contains(existing) && ranks.value(existing) < rank) {
+                index = i;
+                break;
+            }
+        }
+        if (manager->insertLayer(index, layer, false))
+            ++added;
+        else
+            failures.append(candidate.filePath);
+    }
+    if (viewer->viewTransform() != transform || viewer->viewCenter() != center)
+        viewer->restoreView(transform, center);
+    refreshReloadableArtifactWatchers();
+    QString message = added
+        ? QString("Autoloaded %1 new layer(s)").arg(added)
+        : QString("No new layers could be autoloaded");
+    if (!failures.isEmpty()) {
+        message += QString(". %1 file(s) could not be loaded").arg(failures.size());
+        qWarning() << "Manual autoload failures:" << failures;
+    }
+    endStatusProgress(message, 5000);
 }
 
 void MainWindow::reloadViewerLayers(ImageViewer *viewer)
@@ -7561,6 +7775,7 @@ void MainWindow::loadProject(const Project &project)
 
 void MainWindow::closeCurrentProject()
 {
+    m_projectDropPending = false;
     if (m_collectionGraphDialog) {
         m_collectionGraphDialog->close();
         m_collectionGraphDialog = nullptr;
@@ -8685,6 +8900,10 @@ void MainWindow::updateProjectActions()
     ui->actionCloseProject->setEnabled(hasProject);
     ImageViewer *viewer = currentImageViewer();
     ui->actionPan->setEnabled(viewer != nullptr);
+    const bool autoloadAvailable = canAutoloadViewer(viewer);
+    ui->actionAutoload->setEnabled(autoloadAvailable);
+    if (viewer)
+        viewer->setAutoloadAvailable(autoloadAvailable);
     ui->actionZoom->setEnabled(viewer != nullptr);
     const bool canMeasure = viewer
         && viewer->layerManager()
@@ -9151,7 +9370,7 @@ void MainWindow::validateCollectionMetadata()
     }
     QApplication::setOverrideCursor(Qt::WaitCursor);
     CollectionValidationRun run;
-    const bool validated = CollectionValidation::validate(
+    const bool validated = CollectionValidation::validateAndSave(
         m_project.rootPath(), selected, &run, &errorMessage);
     QApplication::restoreOverrideCursor();
     if (!validated) {
@@ -9160,26 +9379,31 @@ void MainWindow::validateCollectionMetadata()
         return;
     }
 
-    const QString manifestPath =
-        QDir(m_project.rootPath()).filePath(
-            QString("registry_validations/%1_%2.yaml")
-                .arg(MetadataRegistry::snakeCase(selected.dirName),
-                     QDateTime::currentDateTimeUtc().toString(
-                         "yyyyMMdd_HHmmss")));
-    if (!CollectionValidation::writeManifest(
-            manifestPath, m_project.rootPath(), run, &errorMessage)) {
-        QMessageBox::critical(
-            this, "Validate Collection", errorMessage);
-        return;
-    }
     m_projectFileSystemModel->refreshDirectory(
         QDir(m_project.rootPath()).filePath("registry_validations"));
 
     CollectionValidationDialog dialog(run, this);
     connect(&dialog, &CollectionValidationDialog::reviewRequested,
-            this, [this](const QString &rawPath,
+            this, [this, &dialog, selected](const QString &rawPath,
                          const QString &registryPath) {
-                validateRawImage(rawPath, registryPath);
+                if (!validateRawImage(rawPath, registryPath))
+                    return;
+                QApplication::setOverrideCursor(Qt::WaitCursor);
+                CollectionValidationRun updated;
+                QString error;
+                const bool saved = CollectionValidation::validateAndSave(
+                    m_project.rootPath(), selected, &updated, &error);
+                QApplication::restoreOverrideCursor();
+                if (!saved) {
+                    QMessageBox::warning(&dialog, "Update Collection Validation",
+                        "The individual review was saved, but the collection validation "
+                        "could not be updated. The table still shows the previous result.\n\n"
+                        + error + "\n\nRun Registry > Validate collection... again to retry.");
+                    return;
+                }
+                dialog.setRun(updated);
+                m_projectFileSystemModel->refreshDirectory(
+                    QDir(m_project.rootPath()).filePath("registry_validations"));
             });
     dialog.exec();
 }
@@ -9420,6 +9644,34 @@ void MainWindow::onSyncSplitZoomToggled(bool checked)
 {
     ImageViewer::setSyncZoomEnabled(checked);
     updateSyncControls(currentImageViewer());
+}
+
+bool MainWindow::canOpenDroppedProject() const
+{
+    return !m_project.isValid() && ui->workspaceTabs->count() == 0
+        && !m_projectDropPending;
+}
+
+void MainWindow::openDroppedProject(const QString &rootPath)
+{
+    if (!canOpenDroppedProject())
+        return;
+    m_projectDropPending = true;
+    QTimer::singleShot(0, this, [this, rootPath]() {
+        if (!m_projectDropPending)
+            return;
+        const auto resetPending = qScopeGuard([this]() { m_projectDropPending = false; });
+        if (m_project.isValid() || ui->workspaceTabs->count() != 0
+            || QApplication::activeModalWidget())
+            return;
+        QString error;
+        const Project project = Project::open(rootPath, &error);
+        if (!project.isValid()) {
+            QMessageBox::warning(this, "Open Project", error);
+            return;
+        }
+        loadProject(project);
+    });
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event)

@@ -1,0 +1,183 @@
+schema_version: 4
+created_with:
+  package: rcaiman.registry
+  version: 0.2.1.9000
+  date: '2026-12-21'
+configuration:
+  signature: raw
+  band_spec: bayer
+  geometry_spec: simple_method
+  radiometry_spec: ~
+registry_entry:
+  instrument_metadata:
+    id: Nikon_D610.Nikkor_8mm.CIEFAP
+    body:
+      model: D610
+      manufacturer: NIKON CORP
+      serial: '9023728'
+    device: ~
+    lens:
+      model: AF-S FISHEYE NIKKOR 8-15mm 1:3.5-4.5E ED
+      manufacturer: NIKON CORP
+      serial: '210020'
+    auxiliary_lens: ~
+    institution: CIEFAP
+  signature:
+    id: raw
+    dim:
+      - 3040.0
+      - 2014.0
+    validated_with_libraw: 0.21.1
+    validated_with_exiftool: '13.59'
+    metadata_profile: exiftool_g1_short_v1
+    rules:
+      high_isonoise_reduction:
+        group: Nikon
+        tag: HighISONoiseReduction
+        label: HighISONoiseReduction
+        expected: Normal
+      auto_focus:
+        group: Composite
+        tag: AutoFocus
+        label: AutoFocus
+        expected: 'Off'
+      cfapattern:
+        group: Composite
+        tag: CFAPattern
+        label: CFAPattern
+        expected: '[Red,Green][Green,Blue]'
+      focal_length35efl:
+        group: Composite
+        tag: FocalLength35efl
+        label: FocalLength35efl
+        expected: '8.0 mm (35 mm equivalent: 8.0 mm)'
+      image_size:
+        group: Composite
+        tag: ImageSize
+        label: ImageSize
+        expected: 6080x4028
+      lens_id:
+        group: Composite
+        tag: LensID
+        label: LensID
+        expected: AF-S Fisheye Nikkor 8-15mm f/3.5-4.5E ED
+      digital_zoom_ratio:
+        group: ExifIFD
+        tag: DigitalZoomRatio
+        label: DigitalZoomRatio
+        expected: '1'
+      flash:
+        group: ExifIFD
+        tag: Flash
+        label: Flash
+        expected: Off, Did not fire
+      gain_control:
+        group: ExifIFD
+        tag: GainControl
+        label: GainControl
+        expected: None
+      iso:
+        group: ExifIFD
+        tag: ISO
+        label: ISO
+        expected: '100'
+      file_type:
+        group: File
+        tag: FileType
+        label: FileType
+        expected: NEF
+      file_type_extension:
+        group: File
+        tag: FileTypeExtension
+        label: FileTypeExtension
+        expected: nef
+      model:
+        group: IFD0
+        tag: Model
+        label: Model
+        expected: NIKON D610
+      software:
+        group: IFD0
+        tag: Software
+        label: Software
+        expected: Ver.1.01
+      file_info_version:
+        group: Nikon
+        tag: FileInfoVersion
+        label: FileInfoVersion
+        expected: '0100'
+      firmware_version:
+        group: Nikon
+        tag: FirmwareVersion
+        label: FirmwareVersion
+        expected: '1.01'
+      quality:
+        group: Nikon
+        tag: Quality
+        label: Quality
+        expected: RAW
+      raw_image_center:
+        group: Nikon
+        tag: RawImageCenter
+        label: RawImageCenter
+        expected: 3040 2014
+      saturation:
+        group: Nikon
+        tag: Saturation
+        label: Saturation
+        expected: Normal
+      serial_number:
+        group: Nikon
+        tag: SerialNumber
+        label: SerialNumber
+        expected: '9023728'
+      vibration_reduction:
+        group: Nikon
+        tag: VibrationReduction
+        label: VibrationReduction
+        expected: 'Off'
+      vignette_control:
+        group: Nikon
+        tag: VignetteControl
+        label: VignetteControl
+        expected: 'Off'
+      white_balance_fine_tune:
+        group: Nikon
+        tag: WhiteBalanceFineTune
+        label: WhiteBalanceFineTune
+        expected: 0 0
+    date: '2026-11-26'
+  band_spec:
+    id: bayer
+    cfa_pattern:
+      values:
+        - Red
+        - Green2
+        - Green1
+        - Blue
+      dimnames: ~
+    spectral_mapping:
+      Red: Red
+      Green: Green1
+      Blue: Blue
+    date: '2026-11-26'
+    notes: ~
+    contact_information: ~
+  geometry_spec:
+    id: simple_method
+    model: radial_projection
+    parameters:
+      - 0.68913000000000002
+      - 0.013442
+      - -0.029839
+    center_of_vision:
+      x: 1499.0
+      y_down: 998.0
+    normalization_radius: 946.37029097146478307
+    normalization_angle: 90.0
+    max_off_axis_angle: 90.0
+    max_observed_off_axis_angle: ~
+    date: '2026-11-26'
+    notes: Documented in rcaiman.registry.data source code, folder data-raw
+    contact_information: gastonmaurodiaz@gmail.com
+  radiometry_spec: ~

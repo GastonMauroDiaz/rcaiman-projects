@@ -581,32 +581,7 @@ QString LayersDock::layerDisplayName(const Layer *layer) const
     if (!layer)
         return {};
 
-    QString name = layer->name();
-    const QFileInfo sourceInfo(layer->sourcePath());
-    const QString fileName = sourceInfo.fileName();
-    if (m_manager && !fileName.isEmpty()) {
-#ifdef Q_OS_WIN
-        const Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
-#else
-        const Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
-#endif
-        int matchingFileNames = 0;
-        for (int i = 0; i < m_manager->layerCount(); ++i) {
-            const Layer *candidate = m_manager->layerAt(i);
-            if (!candidate)
-                continue;
-            const QString candidateFileName =
-                QFileInfo(candidate->sourcePath()).fileName();
-            if (candidateFileName.compare(fileName, sensitivity) == 0)
-                ++matchingFileNames;
-        }
-
-        if (matchingFileNames > 1) {
-            const QString folderName = sourceInfo.dir().dirName();
-            if (!folderName.isEmpty())
-                name = QStringLiteral("%1/%2").arg(folderName, fileName);
-        }
-    }
+    QString name = m_manager ? m_manager->displayName(layer) : layer->name();
 
     const auto *pointLayer = qobject_cast<const PointLayer*>(layer);
     if (pointLayer && pointLayer->usesAggregateRendering())
@@ -929,6 +904,8 @@ void LayersDock::dragEnterEvent(QDragEnterEvent *event)
     }
 
     for (const QUrl &url : event->mimeData()->urls()) {
+        if (QFileInfo(url.toLocalFile()).isDir())
+            continue;
         const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
         if (fileNameIsAcceptable(suffix)) {
             event->acceptProposedAction();
@@ -947,7 +924,7 @@ void LayersDock::dropEvent(QDropEvent *event)
 
     for (const QUrl &url : event->mimeData()->urls()) {
         const QString path = url.toLocalFile();
-        if (path.isEmpty())
+        if (path.isEmpty() || QFileInfo(path).isDir())
             continue;
 
         const QString suffix = QFileInfo(path).suffix().toLower();

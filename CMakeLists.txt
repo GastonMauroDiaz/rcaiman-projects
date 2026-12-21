@@ -58,6 +58,7 @@ qt_add_executable(rcaiman_projects
     viewersplitter.h viewersplitter.cpp
     measurementradiuscontrol.h measurementradiuscontrol.cpp
     navigatorwindow.h navigatorwindow.cpp
+    comparisonwindow.h comparisonwindow.cpp
     imagelayer.h imagelayer.cpp
     layer.h layer.cpp
     layerstyle.h
@@ -269,6 +270,7 @@ if(BUILD_TESTING)
     add_executable(imageviewer_measurement_tests
         tests/imageviewer_measurement_tests.cpp
         navigatorwindow.h navigatorwindow.cpp
+        comparisonwindow.h comparisonwindow.cpp
         pointattributetablemodel.h pointattributetablemodel.cpp
         pointattributetablewindow.h pointattributetablewindow.cpp
         measurementradiuscontrol.h measurementradiuscontrol.cpp
@@ -306,11 +308,14 @@ if(BUILD_TESTING)
     add_executable(metadataregistry_tests
         metadataregistry_tests.cpp
         collectiongraph_tests.cpp
+        tests/collectionvalidationdialog_tests.cpp
+        collectionvalidationdialog.h collectionvalidationdialog.cpp
         collectiongraphdialog.h collectiongraphdialog.cpp
         collectionappearance.h collectionappearance.cpp
         tests/metadataregistry_fixtures.qrc
         metadataregistry.h metadataregistry.cpp
         collectionvalidation.h collectionvalidation.cpp
+        collectionautoload.h collectionautoload.cpp
         collectioncontract.h collectioncontract.cpp
         project.h project.cpp
         acquisitionmetadata.h acquisitionmetadata.cpp
@@ -337,6 +342,11 @@ if(BUILD_TESTING)
     )
     add_test(NAME metadataregistry_tests COMMAND metadataregistry_tests)
     add_test(NAME collectiongraph_tests COMMAND metadataregistry_tests --collection-graph)
+    add_test(NAME collectionvalidationdialog_tests COMMAND metadataregistry_tests --collection-validation)
+    set_tests_properties(collectionvalidationdialog_tests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 60
+    )
     set_tests_properties(collectiongraph_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30
@@ -394,7 +404,7 @@ if(BUILD_TESTING)
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin"
         )
-        set_tests_properties(metadataregistry_tests PROPERTIES
+        set_tests_properties(metadataregistry_tests collectionvalidationdialog_tests PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin;PATH=path_list_prepend:C:/msys64/mingw64/bin"
         )

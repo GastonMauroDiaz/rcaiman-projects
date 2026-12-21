@@ -1,4 +1,0 @@
-schema_version: 2
-class: segmentation_collection
-image_frame: "img_l0"
-built_from: ["1st_bin"]

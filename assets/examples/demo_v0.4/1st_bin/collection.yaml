@@ -1,0 +1,6 @@
+schema_version: 2
+class: segmentation_collection
+alias: "for sparse sampling"
+image_frame: "img_l0"
+built_from: ["com"]
+script: "scripts/02_image_binarization.R"

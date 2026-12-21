@@ -1,0 +1,5 @@
+schema_version: 2
+class: other
+alias: "Image of directions"
+registry: "img_l0/entry_used.yaml"
+script: "scripts/00_header.R"

@@ -96,6 +96,11 @@ bool validate(const QString &projectRoot,
               CollectionValidationRun *run,
               QString *errorMessage = nullptr);
 
+bool validateAndSave(const QString &projectRoot,
+                     const Collection &collection,
+                     CollectionValidationRun *run,
+                     QString *errorMessage = nullptr);
+
 bool writeManifest(const QString &filePath,
                    const QString &projectRoot,
                    const CollectionValidationRun &run,

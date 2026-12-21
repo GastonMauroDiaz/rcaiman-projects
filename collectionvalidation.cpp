@@ -24,10 +24,12 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QMap>
 #include <QSaveFile>
 #include <QSet>
+#include <QTemporaryFile>
 
 #include <yaml-cpp/yaml.h>
 
@@ -193,18 +195,22 @@ QString latestManifest(const QString &projectRoot,
         QDir::Files, QDir::Name);
     const QString expectedCollection = normalizedPath(collection.dirPath);
     QString selectedPath;
-    QString selectedDate;
+    QDateTime selectedDate;
+    QDateTime selectedModified;
     for (const QFileInfo &candidate : candidates) {
         try {
             const YAML::Node document =
                 YAML::LoadFile(utf8(candidate.absoluteFilePath()));
             const QString savedCollection = absoluteProjectPath(
                 projectRoot, scalar(document["collection"], "path"));
-            const QString date = scalar(document, "validated_at");
+            const QDateTime date = QDateTime::fromString(
+                scalar(document, "validated_at"), Qt::ISODate);
             if (normalizedPath(savedCollection) == expectedCollection
-                && (selectedPath.isEmpty() || date > selectedDate)) {
+                && (selectedPath.isEmpty() || date > selectedDate
+                    || (date == selectedDate && candidate.lastModified() > selectedModified))) {
                 selectedPath = candidate.absoluteFilePath();
                 selectedDate = date;
+                selectedModified = candidate.lastModified();
             }
         } catch (const std::exception &) {
         }
@@ -371,7 +377,7 @@ bool CollectionValidation::validate(
         MetadataRegistry::sha256(run->registryPath, errorMessage);
     run->exifToolVersion = ExifToolService::version(errorMessage);
     run->validatedAt =
-        QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     run->files = resolveRawPairs(projectRoot, collection);
     if (run->registryHash.isEmpty() || run->exifToolVersion.isEmpty())
         return false;
@@ -471,6 +477,53 @@ bool CollectionValidation::validate(
     run->result = hasFailure
         ? "failed"
         : (hasReview ? "passed_with_reviews" : "passed_exact");
+    return true;
+}
+
+bool CollectionValidation::validateAndSave(
+    const QString &projectRoot,
+    const Collection &collection,
+    CollectionValidationRun *run,
+    QString *errorMessage)
+{
+    if (errorMessage)
+        errorMessage->clear();
+    if (!run) {
+        if (errorMessage)
+            *errorMessage = "No validation result was provided.";
+        return false;
+    }
+    CollectionValidationRun updated;
+    if (!validate(projectRoot, collection, &updated, errorMessage))
+        return false;
+
+    const QDir directory(QDir(projectRoot).filePath("registry_validations"));
+    if (!QDir().mkpath(directory.absolutePath())) {
+        if (errorMessage)
+            *errorMessage = "Could not create the validation directory.";
+        return false;
+    }
+    // Reserve a unique name so rapid reviews never replace an earlier validation.
+    QString path;
+    {
+        QTemporaryFile manifest(directory.filePath(
+            QString("%1_%2_XXXXXX.yaml")
+                .arg(MetadataRegistry::snakeCase(collection.dirName),
+                     QDateTime::currentDateTimeUtc().toString("yyyyMMdd_HHmmsszzz"))));
+        if (!manifest.open()) {
+            if (errorMessage)
+                *errorMessage = manifest.errorString();
+            return false;
+        }
+        path = manifest.fileName();
+        manifest.setAutoRemove(false);
+    }
+    // Release the native file handle before QSaveFile replaces the reserved file on Windows.
+    if (!writeManifest(path, projectRoot, updated, errorMessage)) {
+        QFile::remove(path);
+        return false;
+    }
+    *run = updated;
     return true;
 }
 

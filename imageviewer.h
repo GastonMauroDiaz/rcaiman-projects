@@ -92,6 +92,7 @@ public:
     void fitLoadedImage();
     QPointF viewCenter() const;
     QTransform viewTransform() const { return transform(); }
+    QRect exposedViewportRect() const { return visibleViewportRect(); }
     QPolygonF visibleReferenceImagePolygon() const;
     bool canPanReferenceImage() const;
     bool canZoomReferenceImage() const;
@@ -142,6 +143,7 @@ public:
     void setCoordinateReferenceImage(ImageLayer *layer);
     QString primarySourcePath() const { return m_primarySourcePath; }
     void setPrimarySourcePath(const QString &path);
+    void setAutoloadAvailable(bool available) { m_autoloadAvailable = available; }
 
 signals:
     void viewChanged();
@@ -151,6 +153,7 @@ signals:
     void coordinateReferenceImageChanged();
     void closeRequested();
     void reloadRequested();
+    void autoloadRequested();
     void activatedByClick();
     void imageLayerFileDropped(const QString &path);
     void pointLayerFileDropped(const QString &path);
@@ -295,6 +298,7 @@ private:
     ImageLayer *m_imageLayer = nullptr;
     QPointer<ImageLayer> m_coordinateReferenceImage;
     QString m_primarySourcePath;
+    bool m_autoloadAvailable = false;
     QPointer<ImageLayer> m_maskStrokeLayer;
     QPointF m_lastMaskPaintScenePos;
     QPointF m_maskLineAnchorScenePos;

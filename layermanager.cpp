@@ -23,6 +23,8 @@
 #include "layer.h"
 
 #include <QGraphicsScene>
+#include <QDir>
+#include <QFileInfo>
 
 #include <algorithm>
 
@@ -54,6 +56,29 @@ int LayerManager::indexOf(Layer *layer) const
     return m_layers.indexOf(layer);
 }
 
+QString LayerManager::displayName(const Layer *layer) const
+{
+    if (!layer)
+        return {};
+    const QFileInfo source(layer->sourcePath());
+    const QString fileName = source.fileName();
+    if (!fileName.isEmpty()) {
+#ifdef Q_OS_WIN
+        constexpr Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+        constexpr Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+        int matches = 0;
+        for (const Layer *candidate : m_layers) {
+            if (QFileInfo(candidate->sourcePath()).fileName().compare(fileName, sensitivity) == 0)
+                ++matches;
+        }
+        if (matches > 1 && !source.dir().dirName().isEmpty())
+            return QStringLiteral("%1/%2").arg(source.dir().dirName(), fileName);
+    }
+    return layer->name();
+}
+
 Layer *LayerManager::activeLayer() const
 {
     return m_activeLayer;
@@ -73,10 +98,15 @@ void LayerManager::setActiveLayer(Layer *layer)
 
 void LayerManager::addLayer(Layer *layer)
 {
-    if (!layer)
-        return;
+    insertLayer(0, layer);
+}
 
-    m_layers.insert(0, layer);
+bool LayerManager::insertLayer(int index, Layer *layer, bool activate)
+{
+    if (!layer)
+        return false;
+
+    m_layers.insert(qBound(0, index, m_layers.size()), layer);
     layer->setParent(this);
 
     if (m_scene) {
@@ -85,18 +115,22 @@ void LayerManager::addLayer(Layer *layer)
             layer->removeFromScene(m_scene);
             m_layers.removeOne(layer);
             delete layer;
-            return;
+            return false;
         }
         rebuildZOrder();
         layer->addToScene(m_scene);
     }
 
-    if (m_activeLayer)
-        m_activeLayer->setActive(false);
-    m_activeLayer = layer;
-    m_activeLayer->setActive(true);
+    if (activate) {
+        if (m_activeLayer)
+            m_activeLayer->setActive(false);
+        m_activeLayer = layer;
+        m_activeLayer->setActive(true);
+    }
     emit layersChanged();
-    emit activeLayerChanged(m_activeLayer);
+    if (activate)
+        emit activeLayerChanged(m_activeLayer);
+    return true;
 }
 
 void LayerManager::removeLayer(int index)

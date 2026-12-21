@@ -22,6 +22,7 @@
 #include "metadataregistry.h"
 #include "collectioncontract.h"
 #include "collectionvalidation.h"
+#include "collectionautoload.h"
 #include "acquisitionmetadata.h"
 #include "collectionstylefile.h"
 #include "hspprojectimporter.h"
@@ -43,6 +44,51 @@
 #include <yaml-cpp/yaml.h>
 
 namespace {
+
+bool testCollectionAutoloadResolver()
+{
+    QTemporaryDir directory;
+    QDir root(directory.path());
+    QVector<Collection> collections;
+    const auto add = [&](const QString &name, const QString &kind, const QString &frame) {
+        root.mkdir(name);
+        Collection collection;
+        collection.dirPath = root.filePath(name);
+        collection.dirName = name;
+        collection.collectionClass = kind;
+        collection.imageFrame = frame;
+        collections.append(collection);
+    };
+    add("img_l1", "preprocessed_image_collection", {});
+    add("points", "point_collection", "img_l1");
+    add("seg", "segmentation_collection", "img_l1");
+    add("processed", "processed_image_collection", "img_l1");
+    add("img_l0", "preprocessed_image_collection", {});
+    add("wrong_frame", "point_collection", "img_l0");
+    const auto write = [&](const QString &path) {
+        QFile file(root.filePath(path));
+        return file.open(QIODevice::WriteOnly) && file.write("test") == 4;
+    };
+    const QString opened = root.filePath("img_l1/image.tif");
+    CollectionAutoloadResolver resolver;
+    if (!write("img_l1/image.tif") || !write("points/another_image.csv")
+        || !write("img_l0/image.tif") || !write("wrong_frame/image.csv")
+        || resolver.resolve(root.path(), opened, collections).size() != 1)
+        return false;
+    if (!write("points/image.csv") || !write("seg/image.tif") || !write("processed/image.tif"))
+        return false;
+    const auto candidates = resolver.resolve(root.path(), opened, collections);
+    if (candidates.size() != 4 || !candidates[0].openedFile
+        || candidates[0].collection.dirName != "img_l1"
+        || candidates[1].collection.dirName != "seg"
+        || candidates[2].collection.dirName != "processed"
+        || candidates[3].collection.dirName != "points")
+        return false;
+    add("new_points", "point_collection", "img_l1");
+    return write("new_points/image.csv")
+        && resolver.resolve(root.path(), opened, collections).size() == 5
+        && resolver.resolve(root.path(), root.filePath("seg/image.tif"), collections).isEmpty();
+}
 
 bool testLegacyStretchStyle()
 {
@@ -208,12 +254,19 @@ bool testRegistrySnapshots()
 }
 
 int runCollectionGraphTests(int argc, char *argv[]);
+int runCollectionValidationDialogTests(int argc, char *argv[]);
 
 int main(int argc, char *argv[])
 {
     if (argc == 2 && QByteArray(argv[1]) == "--collection-graph")
         return runCollectionGraphTests(argc, argv);
+    if (argc == 2 && QByteArray(argv[1]) == "--collection-validation")
+        return runCollectionValidationDialogTests(argc, argv);
     QCoreApplication application(argc, argv);
+    if (!testCollectionAutoloadResolver()) {
+        qCritical() << "Autoload must discover new matching artifacts using the original frame and priorities.";
+        return 111;
+    }
     if (!testLegacyStretchStyle()) {
         qCritical() << "Legacy stretch: none must load and save as linear without changing the range.";
         return 110;

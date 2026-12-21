@@ -1,0 +1,6 @@
+schema_version: 2
+class: processed_image_collection
+alias: "to evaluate"
+image_frame: "img_l1"
+built_from: ["sparse_sky_points", "sun_mark"]
+script: "scripts/04_sky_modelling.R"

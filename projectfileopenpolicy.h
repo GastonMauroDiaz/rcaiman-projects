@@ -4,7 +4,11 @@
 #ifndef PROJECTFILEOPENPOLICY_H
 #define PROJECTFILEOPENPOLICY_H
 
+#include <QList>
+#include <QString>
+
 class QFileInfo;
+class QUrl;
 
 namespace ProjectFileOpenPolicy {
 
@@ -16,6 +20,7 @@ enum class Action {
 };
 
 Action doubleClickAction(const QFileInfo &info);
+QString droppedProjectRoot(const QList<QUrl> &urls);
 
 }
 

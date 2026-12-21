@@ -22,13 +22,12 @@
 #include "collectionvalidationdialog.h"
 
 #include <QDialogButtonBox>
-#include <QBrush>
-#include <QColor>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QLabel>
-#include <QMessageBox>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -47,11 +46,57 @@ CollectionValidationDialog::CollectionValidationDialog(
     const CollectionValidationRun &run,
     QWidget *parent)
     : QDialog(parent)
-    , m_run(run)
 {
     setWindowTitle("Collection Registry Validation");
     resize(980, 580);
     auto *layout = new QVBoxLayout(this);
+
+    m_summary = new QLabel(this);
+    m_summary->setWordWrap(true);
+    layout->addWidget(m_summary);
+
+    m_table = new QTableWidget(this);
+    m_table->setColumnCount(5);
+    m_table->setHorizontalHeaderLabels({
+        "Preprocessed image", "Basename", "RAW", "Status", "Rules"
+    });
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setAlternatingRowColors(true);
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    layout->addWidget(m_table);
+    m_emptyMessage = new QLabel(
+        "The collection contains no relevant preprocessed images.", this);
+    layout->addWidget(m_emptyMessage);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    m_reviewButton = buttons->addButton(
+        "Review selected image...", QDialogButtonBox::ActionRole);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(m_reviewButton, &QPushButton::clicked,
+            this, &CollectionValidationDialog::reviewSelectedRow);
+    connect(m_table, &QTableWidget::cellDoubleClicked,
+            this, [this](int row, int) {
+                m_table->selectRow(row);
+                reviewSelectedRow();
+            });
+    connect(m_table, &QTableWidget::itemSelectionChanged,
+            this, &CollectionValidationDialog::updateReviewButton);
+    layout->addWidget(buttons);
+    setRun(run);
+}
+
+void CollectionValidationDialog::setRun(const CollectionValidationRun &run)
+{
+    const int oldRow = m_table->currentRow();
+    const QString selectedImage = oldRow >= 0 && oldRow < m_run.files.size()
+        ? m_run.files[oldRow].preprocessedPath : QString();
+    const int verticalScroll = m_table->verticalScrollBar()->value();
+    const int horizontalScroll = m_table->horizontalScrollBar()->value();
+    const QSignalBlocker blocker(m_table);
+    m_run = run;
 
     int exact = 0;
     int reviewed = 0;
@@ -69,7 +114,7 @@ CollectionValidationDialog::CollectionValidationDialog(
         else
             ++problems;
     }
-    auto *summary = new QLabel(
+    m_summary->setText(
         QString("%1: %2. Exact: %3, accepted reviews: %4, "
                 "rejected reviews: %5, unresolved problems: %6.")
             .arg(run.collection.dirName,
@@ -81,21 +126,15 @@ CollectionValidationDialog::CollectionValidationDialog(
             .arg(exact)
             .arg(reviewed)
             .arg(rejected)
-            .arg(problems),
-        this);
-    summary->setWordWrap(true);
-    layout->addWidget(summary);
+            .arg(problems));
 
-    m_table = new QTableWidget(run.files.size(), 5, this);
-    m_table->setHorizontalHeaderLabels({
-        "Preprocessed image", "Basename", "RAW", "Status", "Rules"
-    });
-    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_table->setAlternatingRowColors(true);
+    m_table->clearContents();
+    m_table->setRowCount(run.files.size());
+    int selectedRow = run.files.isEmpty() ? -1 : qBound(0, oldRow, run.files.size() - 1);
     for (int row = 0; row < run.files.size(); ++row) {
         const CollectionFileValidation &file = run.files[row];
+        if (file.preprocessedPath == selectedImage)
+            selectedRow = row;
         m_table->setItem(
             row, 0,
             new QTableWidgetItem(
@@ -153,35 +192,11 @@ CollectionValidationDialog::CollectionValidationDialog(
                 m_table->item(row, column)->setToolTip(detail);
         }
     }
-    m_table->horizontalHeader()->setSectionResizeMode(
-        QHeaderView::ResizeToContents);
-    m_table->horizontalHeader()->setSectionResizeMode(
-        0, QHeaderView::Stretch);
-    layout->addWidget(m_table);
-    if (run.files.isEmpty()) {
-        auto *emptyMessage = new QLabel(
-            "The collection contains no relevant preprocessed images.",
-            this);
-        layout->addWidget(emptyMessage);
-    }
-
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    m_reviewButton = buttons->addButton(
-        "Review selected image...", QDialogButtonBox::ActionRole);
-    connect(buttons, &QDialogButtonBox::rejected,
-            this, &QDialog::reject);
-    connect(m_reviewButton, &QPushButton::clicked,
-            this, &CollectionValidationDialog::reviewSelectedRow);
-    connect(m_table, &QTableWidget::cellDoubleClicked,
-            this, [this](int row, int) {
-                m_table->selectRow(row);
-                reviewSelectedRow();
-            });
-    connect(m_table, &QTableWidget::itemSelectionChanged,
-            this, &CollectionValidationDialog::updateReviewButton);
-    layout->addWidget(buttons);
-    if (!run.files.isEmpty())
-        m_table->selectRow(0);
+    m_emptyMessage->setVisible(run.files.isEmpty());
+    if (selectedRow >= 0)
+        m_table->selectRow(selectedRow);
+    m_table->verticalScrollBar()->setValue(verticalScroll);
+    m_table->horizontalScrollBar()->setValue(horizontalScroll);
     updateReviewButton();
 }
 
@@ -206,32 +221,9 @@ void CollectionValidationDialog::reviewSelectedRow()
         return;
     }
 
-    emit reviewRequested(
-        m_run.files[row].rawPath, m_run.registryPath);
-    markRowReviewed(row);
-}
-
-void CollectionValidationDialog::markRowReviewed(int row)
-{
-    m_reviewedRows.insert(row);
-    const QBrush reviewedBrush(QColor(255, 244, 194));
-    for (int column = 0; column < m_table->columnCount(); ++column) {
-        QTableWidgetItem *item = m_table->item(row, column);
-        if (item)
-            item->setBackground(reviewedBrush);
-    }
-}
-
-void CollectionValidationDialog::done(int result)
-{
-    if (!m_closeNoticeShown && !m_reviewedRows.isEmpty()) {
-        m_closeNoticeShown = true;
-        QMessageBox::information(
-            this,
-            "Collection Validation",
-            "Individual reviews do not modify this validation manifest.\n\n"
-            "Run Registry > Validate collection... again to incorporate the "
-            "new decisions before generating Project > Report.");
-    }
-    QDialog::done(result);
+    m_reviewButton->setEnabled(false);
+    const QString rawPath = m_run.files[row].rawPath;
+    const QString registryPath = m_run.registryPath;
+    emit reviewRequested(rawPath, registryPath);
+    updateReviewButton();
 }

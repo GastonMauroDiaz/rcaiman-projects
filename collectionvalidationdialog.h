@@ -25,7 +25,6 @@
 #include "collectionvalidation.h"
 
 #include <QDialog>
-#include <QSet>
 
 class QLabel;
 class QPushButton;
@@ -40,21 +39,21 @@ public:
         const CollectionValidationRun &run,
         QWidget *parent = nullptr);
 
+    void setRun(const CollectionValidationRun &run);
+
 signals:
     void reviewRequested(const QString &rawPath,
                          const QString &registryPath);
 
 private:
-    void done(int result) override;
     void updateReviewButton();
     void reviewSelectedRow();
-    void markRowReviewed(int row);
 
     CollectionValidationRun m_run;
+    QLabel *m_summary = nullptr;
+    QLabel *m_emptyMessage = nullptr;
     QTableWidget *m_table = nullptr;
     QPushButton *m_reviewButton = nullptr;
-    QSet<int> m_reviewedRows;
-    bool m_closeNoticeShown = false;
 };
 
 #endif

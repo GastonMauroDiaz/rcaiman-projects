@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QUrl>
 
 #include <cstdio>
 
@@ -82,5 +83,35 @@ int main(int argc, char **argv)
         return 8;
     }
 #endif
+    const QDir root(directory.path());
+    const QString projectPath = root.filePath("project with spaces");
+    if (!QDir().mkpath(projectPath))
+        return 9;
+    QFile descriptor(QDir(projectPath).filePath("project.yaml"));
+    if (!descriptor.open(QIODevice::WriteOnly) || descriptor.write("project_name: Test\n") < 0)
+        return 10;
+    descriptor.close();
+    const QUrl projectUrl = QUrl::fromLocalFile(projectPath);
+    const QUrl fileUrl = QUrl::fromLocalFile(descriptor.fileName());
+    const auto droppedRoot = ProjectFileOpenPolicy::droppedProjectRoot;
+    if (droppedRoot({projectUrl}) != projectPath
+        || !droppedRoot({}).isEmpty() || !droppedRoot({projectUrl, projectUrl}).isEmpty()
+        || !droppedRoot({projectUrl, fileUrl}).isEmpty() || !droppedRoot({fileUrl}).isEmpty()
+        || !droppedRoot({QUrl("https://example.com/project")}).isEmpty()
+        || !droppedRoot({QUrl::fromLocalFile(root.filePath("missing"))}).isEmpty()
+        || !droppedRoot({QUrl::fromLocalFile(root.path())}).isEmpty()
+        || !droppedRoot({QUrl::fromLocalFile(root.filePath("folder.tif"))}).isEmpty())
+        return 11;
+    if (!QDir().mkdir(root.filePath("descriptor_is_folder"))
+        || !QDir().mkdir(root.filePath("descriptor_is_folder/project.yaml"))
+        || !droppedRoot({QUrl::fromLocalFile(root.filePath("descriptor_is_folder"))}).isEmpty())
+        return 12;
+    QFile tiffNamedProject(root.filePath("folder.tif/project.yaml"));
+    if (!tiffNamedProject.open(QIODevice::WriteOnly))
+        return 13;
+    tiffNamedProject.close();
+    if (droppedRoot({QUrl::fromLocalFile(root.filePath("folder.tif"))})
+        != root.filePath("folder.tif"))
+        return 14;
     return 0;
 }

@@ -96,6 +96,9 @@
     <addaction name="actionSwipe"/>
     <addaction name="actionSyncSplitViews"/>
     <addaction name="actionSyncSplitZoom"/>
+    <addaction name="actionComparisonWindow"/>
+    <addaction name="separator"/>
+    <addaction name="actionAutoload"/>
     <addaction name="separator"/>
     <addaction name="actionResetWindowLayout"/>
    </widget>
@@ -159,6 +162,7 @@
    <addaction name="actionZoom"/>
    <addaction name="actionSplitViewer"/>
    <addaction name="actionSyncSplitViews"/>
+   <addaction name="actionComparisonWindow"/>
    <addaction name="separator"/>
    <addaction name="actionEditPoints"/>
    <addaction name="actionCancelEdit"/>
@@ -635,6 +639,17 @@ Click empty space to add, drag a point to move it, and use the platform delete m
     <string>Split the current image viewer into two panels.</string>
    </property>
   </action>
+  <action name="actionComparisonWindow">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Comparison window</string>
+   </property>
+   <property name="toolTip">
+    <string>Show a spatially aligned comparison image in a floating window.</string>
+   </property>
+  </action>
   <action name="actionSwipe">
    <property name="checkable">
     <bool>true</bool>
@@ -679,6 +694,17 @@ Click empty space to add, drag a point to move it, and use the platform delete m
    </property>
    <property name="toolTip">
     <string>Also synchronize zoom while split-view synchronization is enabled.</string>
+   </property>
+  </action>
+  <action name="actionAutoload">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Autoload</string>
+   </property>
+   <property name="toolTip">
+    <string>Add missing related layers to the active panel without reloading existing layers.</string>
    </property>
   </action>
   <action name="actionResetWindowLayout">

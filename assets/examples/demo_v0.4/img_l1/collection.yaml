@@ -1,0 +1,6 @@
+schema_version: 2
+class: preprocessed_image_collection
+alias: "blue band with radiometric correction"
+previous_level: "img_l0"
+registry: "img_l1/entry_used.yaml"
+script: "scripts/01_image_preprocessing.R"

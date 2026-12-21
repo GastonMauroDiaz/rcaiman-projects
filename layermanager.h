@@ -40,11 +40,13 @@ public:
     int layerCount() const;
     Layer *layerAt(int index) const;
     int indexOf(Layer *layer) const;
+    QString displayName(const Layer *layer) const;
 
     Layer *activeLayer() const;
     void setActiveLayer(Layer *layer);
 
     void addLayer(Layer *layer);   // toma ownership
+    bool insertLayer(int index, Layer *layer, bool activate = true);
     void removeLayer(int index);   // elimina y borra
     void removeLayers(const QVector<int> &indexes);
     void clearAll();                // remueve todas las capas

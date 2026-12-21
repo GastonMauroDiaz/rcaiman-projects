@@ -500,8 +500,11 @@ void ImageViewer::setSwipeCanvas(bool enabled)
 
 void ImageViewer::setSwipeClip(const QRect &clip)
 {
+    if (m_swipeClip == clip)
+        return;
     m_swipeClip = clip;
     updateActivePanelIndicatorGeometry();
+    emit viewChanged();
 }
 
 void ImageViewer::placeScenePoint(const QPointF &scenePoint, const QPoint &viewportPoint)
@@ -2543,6 +2546,8 @@ void ImageViewer::dragEnterEvent(QDragEnterEvent *event)
     const QStringList csvExts = {"csv"};
 
     for (const QUrl &url : event->mimeData()->urls()) {
+        if (QFileInfo(url.toLocalFile()).isDir())
+            continue;
         const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
         if (imgExts.contains(suffix) || csvExts.contains(suffix)) {
             event->acceptProposedAction();
@@ -2656,11 +2661,16 @@ void ImageViewer::contextMenuEvent(QContextMenuEvent *event)
     QMenu menu(this);
     QAction *closeAct = menu.addAction("Close panel");
     QAction *reloadAct = menu.addAction("Reload");
+    QAction *autoloadAct = menu.addAction("Autoload");
+    autoloadAct->setEnabled(m_autoloadAvailable);
+    autoloadAct->setToolTip("Add missing related layers without reloading existing layers.");
     QAction *selected = menu.exec(event->globalPos());
     if (selected == closeAct)
         emit closeRequested();
     else if (selected == reloadAct)
         emit reloadRequested();
+    else if (selected == autoloadAct)
+        emit autoloadRequested();
 }
 
 void ImageViewer::dropEvent(QDropEvent *event)
@@ -2670,7 +2680,7 @@ void ImageViewer::dropEvent(QDropEvent *event)
 
     for (const QUrl &url : event->mimeData()->urls()) {
         const QString path = url.toLocalFile();
-        if (path.isEmpty())
+        if (path.isEmpty() || QFileInfo(path).isDir())
             continue;
 
         const QString suffix = QFileInfo(path).suffix().toLower();

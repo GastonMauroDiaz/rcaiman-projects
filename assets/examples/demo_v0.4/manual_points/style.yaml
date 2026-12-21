@@ -1,0 +1,8 @@
+schema_version: 1
+layer: point
+color: #ff0000
+size: 6
+symbol: circle
+label:
+  field: none
+  label_size: 10

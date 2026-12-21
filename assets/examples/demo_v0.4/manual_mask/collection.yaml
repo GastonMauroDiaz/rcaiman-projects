@@ -1,0 +1,4 @@
+schema_version: 2
+class: segmentation_collection
+alias: "to complement 2nd bin"
+image_frame: "img_l0"

@@ -47,6 +47,7 @@ class ImageLayer;
 class ImageViewer;
 class MeasurementRadiusControl;
 class NavigatorWindow;
+class ComparisonWindow;
 class HistogramDock;
 class Layer;
 class LayerManager;
@@ -117,6 +118,7 @@ private slots:
     void onProjectTreeItemClicked(const QModelIndex &index);
     void splitViewer();
     void onNavigatorToggled(bool checked);
+    void onComparisonWindowToggled(bool checked);
     void resetWindowLayout();
     void onSyncSplitViewsToggled(bool checked);
     void onSyncSplitZoomToggled(bool checked);
@@ -173,6 +175,8 @@ private:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    bool canOpenDroppedProject() const;
+    void openDroppedProject(const QString &rootPath);
     void updateProjectExplorer();
     void updateProjectHeader();
     void updateProjectActions();
@@ -188,6 +192,7 @@ private:
     void updateActiveViewerIndicators();
     void updateSyncControls(ImageViewer *viewer);
     void updateNavigator(ImageViewer *viewer);
+    void updateComparisonWindow(ImageViewer *viewer);
     void updateNavigatorPointLayer();
     bool confirmNavigatorCloseForMode(const QString &mode);
     void closeOtherWorkspaceTabs(int preservedIndex);
@@ -215,6 +220,8 @@ private:
     void scheduleProjectExplorerCountRefresh(const QString &path);
     void flushProjectExplorerCountRefreshes();
     void reloadViewerLayers(ImageViewer *viewer);
+    bool canAutoloadViewer(ImageViewer *viewer) const;
+    void autoloadViewerLayers(ImageViewer *viewer);
     QList<Layer*> reloadableLayersForPath(const QString &path) const;
     void setHistogramLayer(Layer *layer);
     void createViewerEmptyState();
@@ -263,6 +270,7 @@ private:
     QCheckBox *m_swipeCheck = nullptr;
     MeasurementRadiusControl *m_measurementRadiusControl = nullptr;
     NavigatorWindow *m_navigatorWindow = nullptr;
+    ComparisonWindow *m_comparisonWindow = nullptr;
     QSlider *m_maskBrushSlider = nullptr;
     QSpinBox *m_maskBrushSpin = nullptr;
     QWidget *m_viewerEmptyState = nullptr;
@@ -290,6 +298,7 @@ private:
     QMetaObject::Connection m_histogramMaskEditConnection;
     QByteArray m_defaultWindowState;
     bool m_resetLayoutPending = false;
+    bool m_projectDropPending = false;
     QHash<QString, int> m_pendingReloadAttempts;
     QSet<QString> m_scheduledArtifactReloads;
     QSet<QString> m_pendingProjectExplorerCountRefreshes;
