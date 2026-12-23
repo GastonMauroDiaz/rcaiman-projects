@@ -8,10 +8,10 @@ point annotations and R scripts through explicit collection relationships. Scien
 workflow scripts run in R or RStudio, while the workbench provides the visual 
 environment around them. 
 
-![rcaiman-projects showing the demo project with Swipe comparison, point annotations, an attribute table and a histogram](assets/screenshots/demo-workbench.png)
+![rcaiman-projects showing the demo project with point annotations, an attribute table, Navigator and a floating comparison window](assets/screenshots/demo-workbench.png)
 
-*Inspecting point attributes and comparing a canopy image with its binary mask
-in Swipe mode.*
+*Inspecting point attributes, navigating a canopy image and comparing results
+with a binary mask in a floating window.*
 
 ## Working with images and collections
 

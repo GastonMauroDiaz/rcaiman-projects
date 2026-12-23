@@ -9,7 +9,7 @@ for (i in seq_along(files)) {
 
   bin <- read_bin(file.path("2nd_bin/", basename(files[i])))
   m <- read_bin(file.path("manual_mask/", basename(files[i])))
-  bin <- !m & bin
+  bin <- !m & bin & !is.na(g$off_axis)
 
   seg <- chessboard(d, 1)
   seg[!bin] <- 0

@@ -30,6 +30,7 @@
 #include <QImage>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
 #include <QStyleOptionGraphicsItem>
 #include <QTimer>
 #include <QVector>
@@ -95,6 +96,14 @@ public:
     explicit BlendedPixmapItem(const QPixmap &pixmap)
         : QGraphicsPixmapItem(pixmap)
     {
+        // Input geometry must not trace every opaque pixel of a segmentation.
+        setShapeMode(QGraphicsPixmapItem::BoundingRectShape);
+    }
+
+    QPainterPath opaqueArea() const override
+    {
+        // Rectangular hit testing does not make transparent or blended pixels opaque.
+        return {};
     }
 
     void setLayerOpacity(double opacity)

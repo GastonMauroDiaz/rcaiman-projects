@@ -1173,12 +1173,28 @@ bool pointEditingSelectionChecks()
     ImageViewer viewer;
     viewer.resize(600, 400);
     auto *manager = viewer.layerManager();
-    auto *canvas = new CanvasLayer;
+    RasterData raster;
+    raster.allocate(2000, 1500, 1, RasterData::DataType::UInt8);
+    for (int row = 0; row < raster.height(); ++row) {
+        auto *pixels = reinterpret_cast<quint8 *>(raster.rawData().data()) + row * raster.width();
+        for (int col = 0; col < raster.width(); ++col)
+            pixels[col] = col < 1000 ? 0 : 1;
+    }
+    QString error;
+    const QString imagePath = directory.filePath("background.tif");
+    if (!TiffWriter::write(imagePath, raster, &error))
+        return false;
+    auto *canvas = new ImageLayer(imagePath);
+    canvas->setColorRamp(ColorRamp::Categorical);
     manager->addLayer(canvas);
     auto *first = new PointLayer(directory.filePath("first.csv"), viewer.scene());
     manager->addLayer(first);
     auto *second = new PointLayer(directory.filePath("second.csv"), viewer.scene());
     manager->addLayer(second);
+    auto *overlay = new ImageLayer(imagePath);
+    overlay->setColorRamp(ColorRamp::Categorical);
+    overlay->setOpacity(0.5);
+    manager->addLayer(overlay);
     viewer.show();
     viewer.setZoomPercent(100);
     viewer.centerOn(1000, 750);
@@ -1236,10 +1252,14 @@ bool pointEditingSelectionChecks()
 
     viewer.setPointEditEnabled(true);
     click(QPointF(1050, 750));
+    drag(viewer, QPointF(1050, 750), QPointF(1090, 780));
+    QApplication::processEvents();
     if (!check(first->editMode() && second->canEdit()
                && second->collection().recordCount() == 2
+               && close(second->collection().points().last().x, 1090)
+               && close(second->collection().points().last().yDown, 780)
                && read(secondBackup) == original && read(firstBackup) == original,
-               "Two layers must retain independent edit sessions and backups"))
+               "Point editing through transparent and opaque image pixels must retain independent sessions and backups"))
         return false;
 
     manager->setActiveLayer(first);
@@ -1308,6 +1328,8 @@ bool maskEditingSelectionChecks()
     auto *manager = viewer.layerManager();
     auto *first = new ImageLayer(directory.filePath("first.tif"));
     auto *second = new ImageLayer(directory.filePath("second.tif"));
+    first->setColorRamp(ColorRamp::Categorical);
+    second->setColorRamp(ColorRamp::Categorical);
     manager->addLayer(first);
     manager->addLayer(second);
     viewer.show();
@@ -1502,6 +1524,95 @@ bool pointLabelPrecisionChecks()
                  && labelMatches("__id__", "1")
                  && close(layer.collection().points().first().attributes.first().toDouble(), 12.3456789),
                  "Only decimal labels should be rounded, without changing the stored value");
+}
+
+bool imageHitGeometryChecks()
+{
+    QTemporaryDir directory;
+    RasterData raster;
+    raster.allocate(64, 48, 1, RasterData::DataType::UInt8);
+    raster.rawData().fill(100);
+    QString error;
+    const QString backgroundPath = directory.filePath("background.tif");
+    const QString overlayPath = directory.filePath("overlay.tif");
+    if (!directory.isValid() || !TiffWriter::write(backgroundPath, raster, &error))
+        return false;
+    for (int row = 0; row < raster.height(); ++row) {
+        auto *pixels = reinterpret_cast<quint8 *>(raster.rawData().data()) + row * raster.width();
+        for (int col = 0; col < raster.width(); ++col)
+            pixels[col] = ((row + col) % 3) * 100;
+    }
+    if (!TiffWriter::write(overlayPath, raster, &error))
+        return false;
+
+    ImageViewer viewer;
+    auto *background = new ImageLayer(backgroundPath);
+    background->setManualRange(true, 0, 255);
+    viewer.layerManager()->addLayer(background);
+    auto *overlay = new ImageLayer(overlayPath);
+    ImageLayerStyle style;
+    style.render.colorRamp = ColorRamp::ThreeColors;
+    style.render.manualRangeEnabled = true;
+    style.render.manualMin = 50;
+    style.render.manualMax = 150;
+    style.render.belowRangeColor = QColor(0, 114, 178, 0);
+    style.render.withinRangeColor = QColor(213, 94, 0, 128);
+    style.render.aboveRangeColor = QColor(0, 158, 115);
+    overlay->setStyle(style);
+    viewer.layerManager()->addLayer(overlay);
+    const auto geometryIsSimple = [&]() {
+        auto *item = overlay->pixmapItem();
+        return item && item->shapeMode() == QGraphicsPixmapItem::BoundingRectShape
+            && item->shape().elementCount() == 5
+            && item->contains(QPointF(0.5, 0.5))
+            && item->contains(QPointF(1.5, 0.5))
+            && item->contains(QPointF(2.5, 0.5))
+            && !item->contains(QPointF(-0.5, 0.5))
+            && !item->contains(QPointF(64.5, 0.5))
+            && item->opaqueArea().isEmpty()
+            && !background->pixmapItem()->isObscuredBy(item);
+    };
+    for (ImageBlendMode mode : {ImageBlendMode::Normal, ImageBlendMode::Multiply,
+                               ImageBlendMode::Maximum}) {
+        for (double opacity : {0.0, 0.5, 1.0}) {
+            overlay->setBlendMode(mode);
+            overlay->setOpacity(opacity);
+            if (!check(geometryIsSimple(),
+                       "Fragmented transparency must retain constant-size hit geometry without obscuring lower layers"))
+                return false;
+            QImage expected(64, 48, QImage::Format_ARGB32_Premultiplied);
+            expected.fill(Qt::white);
+            {
+                QPainter painter(&expected);
+                painter.drawPixmap(0, 0, background->pixmapItem()->pixmap());
+                painter.setOpacity(opacity);
+                painter.setCompositionMode(mode == ImageBlendMode::Multiply
+                    ? QPainter::CompositionMode_Multiply
+                    : mode == ImageBlendMode::Maximum ? QPainter::CompositionMode_Lighten
+                                                     : QPainter::CompositionMode_SourceOver);
+                painter.drawPixmap(0, 0, overlay->pixmapItem()->pixmap());
+            }
+            QImage actual(expected.size(), expected.format());
+            actual.fill(Qt::white);
+            {
+                QPainter painter(&actual);
+                viewer.scene()->render(&painter, QRectF(0, 0, 64, 48),
+                                       QRectF(0, 0, 64, 48), Qt::IgnoreAspectRatio);
+            }
+            if (!check(actual == expected,
+                       "Cheap image hit testing must preserve every composited pixel, including partial alpha, opacity and blend modes"))
+                return false;
+        }
+    }
+    overlay->setColorRamp(ColorRamp::Categorical);
+    if (!check(geometryIsSimple() && overlay->reloadFromDisk(&error) && geometryIsSimple(),
+               "Style changes and reloading must preserve cheap hit testing"))
+        return false;
+    overlay->pixmapItem()->setOffset(3, 4);
+    return check(overlay->pixmapItem()->contains(QPointF(3.5, 4.5))
+                 && !overlay->pixmapItem()->contains(QPointF(0.5, 0.5))
+                 && overlay->pixmapItem()->opaqueArea().isEmpty(),
+                 "Rectangular hit testing must respect the pixmap offset");
 }
 
 bool categoricalTransparencyChecks()
@@ -2146,6 +2257,8 @@ int main(int argc, char **argv)
         return 37;
     if (!categoricalTransparencyChecks())
         return 36;
+    if (!imageHitGeometryChecks())
+        return 49;
     if (!swipeChecks())
         return 35;
     ViewerSplitter split;

@@ -1,5 +1,5 @@
 **rcaiman-projects**
-Version 0.1.5
+Version 0.1.6
 
 The workbench of the rcaiman suite. 
 

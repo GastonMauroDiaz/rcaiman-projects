@@ -32,7 +32,7 @@ sampling_indices <- rem_nearby_indices(sampling_indices, 1, space = "planar")
   )
 }
 
-was_it_taken_in_diffuse_light_conditions <- FALSE
+it_was_taken_in_diffuse_light_conditions <- FALSE
 
 for (i in seq_along(files)) {
   m_sat <-  read_bin(file.path("saturated_pixels/", basename(files[i])))
@@ -42,7 +42,7 @@ for (i in seq_along(files)) {
 
   # Sky mask generation
   
-  if (was_it_taken_in_diffuse_light_conditions) {
+  if (it_was_taken_in_diffuse_light_conditions) {
     
     ## Two-corner
     .fun <- function(x, w) {
