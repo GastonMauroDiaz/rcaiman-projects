@@ -20,6 +20,7 @@
 // Part of the rcaiman suite.
 
 #include "mainwindow.h"
+#include "inputdiagnostics.h"
 #include "thirdpartylicensesdialog.h"
 #include "ui_mainwindow.h"
 #include "apppreferences.h"
@@ -2797,6 +2798,9 @@ QJsonObject imageStyleToJson(const ImageLayerStyle &style)
     object["blend_mode"] = static_cast<int>(style.blendMode);
     object["mode"] = static_cast<int>(render.mode);
     object["ramp"] = static_cast<int>(render.colorRamp);
+    object["below_range_color"] = render.belowRangeColor.name(QColor::HexArgb);
+    object["within_range_color"] = render.withinRangeColor.name(QColor::HexArgb);
+    object["above_range_color"] = render.aboveRangeColor.name(QColor::HexArgb);
     object["stretch"] = static_cast<int>(render.stretchMode);
     object["tail_trim"] = render.tailTrim;
     object["trim_left_tail"] = render.trimLeftTail;
@@ -2825,6 +2829,14 @@ ImageLayerStyle imageStyleFromJson(const QJsonObject &object,
         object.value("mode").toInt(static_cast<int>(render.mode)));
     render.colorRamp = static_cast<ColorRamp>(
         object.value("ramp").toInt(static_cast<int>(render.colorRamp)));
+    const auto restoreColor = [&](const char *key, QColor &color) {
+        const QColor stored(object.value(QLatin1String(key)).toString());
+        if (stored.isValid())
+            color = stored;
+    };
+    restoreColor("below_range_color", render.belowRangeColor);
+    restoreColor("within_range_color", render.withinRangeColor);
+    restoreColor("above_range_color", render.aboveRangeColor);
     const int stretch = object.value("stretch").toInt(static_cast<int>(render.stretchMode));
     render.stretchMode = stretch == static_cast<int>(StretchMode::Gamma)
         ? StretchMode::Gamma : StretchMode::Linear;
@@ -9529,6 +9541,7 @@ ImageViewer *MainWindow::currentImageViewer() const
 
 void MainWindow::updateCoordinateStatus(const CursorCoordinateInfo &info)
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::Coordinates);
     if (!m_coordinateStatusLabel)
         return;
 
@@ -9605,6 +9618,7 @@ void MainWindow::updateCoordinateReferenceControl(ImageViewer *viewer)
 
 void MainWindow::updatePropertiesTable(const PixelInfo &info)
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::Properties);
     if (!ui->propertiesTable)
         return;
 

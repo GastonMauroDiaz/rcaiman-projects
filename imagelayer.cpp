@@ -618,6 +618,9 @@ void ImageLayer::setStyleInternal(const ImageLayerStyle &style,
     const bool renderChanged =
         m_style.render.mode != style.render.mode ||
         m_style.render.colorRamp != style.render.colorRamp ||
+        m_style.render.belowRangeColor != style.render.belowRangeColor ||
+        m_style.render.withinRangeColor != style.render.withinRangeColor ||
+        m_style.render.aboveRangeColor != style.render.aboveRangeColor ||
         m_style.render.stretchMode != style.render.stretchMode ||
         m_style.render.tailTrim != style.render.tailTrim ||
         m_style.render.trimLeftTail != style.render.trimLeftTail ||

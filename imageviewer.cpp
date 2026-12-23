@@ -20,6 +20,7 @@
 // Part of the rcaiman suite.
 
 #include "imageviewer.h"
+#include "inputdiagnostics.h"
 #include "viewersplitter.h"
 #include "imagelayer.h"
 #include "layermanager.h"
@@ -219,6 +220,7 @@ ImageViewer::ImageViewer(QWidget *parent)
     setAcceptDrops(true);
     viewport()->setAcceptDrops(true);
     viewport()->installEventFilter(this);
+    InputDiagnostics::watch(viewport(), InputDiagnostics::Surface::Viewer);
     viewport()->setFocusPolicy(Qt::StrongFocus);
     setScene(m_scene);
     m_layerManager->attachToScene(m_scene);
@@ -2052,6 +2054,7 @@ void ImageViewer::mouseDoubleClickEvent(QMouseEvent *event)
 
 void ImageViewer::applyDragZoom(const QPoint &pos)
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::ViewerZoom);
     const QPoint delta = pos - m_zoomDragLastPos;
     const int zoomDelta = delta.x() - delta.y();
     if (zoomDelta == 0)
@@ -2240,6 +2243,7 @@ void ImageViewer::emitCursorCoordinateInfo(const QPoint &viewportPos)
 
 void ImageViewer::mouseMoveEvent(QMouseEvent *event)
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::ViewerMove);
     m_lastMousePos = event->pos();
     m_cursorInside = true;
     emitCursorCoordinateInfo(event->pos());
@@ -2582,6 +2586,7 @@ bool ImageViewer::syncZoomEnabled()
 
 void ImageViewer::scrollContentsBy(int dx, int dy)
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::ViewerPan);
     closeMeasurementEditor();
     QGraphicsView::scrollContentsBy(dx, dy);
     emit viewChanged();
@@ -2594,6 +2599,12 @@ void ImageViewer::scrollContentsBy(int dx, int dy)
         return;
 
     syncToSiblings(dx, dy);
+}
+
+void ImageViewer::paintEvent(QPaintEvent *event)
+{
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::ViewerPaint);
+    QGraphicsView::paintEvent(event);
 }
 
 void ImageViewer::syncToSiblings(int dx, int dy)

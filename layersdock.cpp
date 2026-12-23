@@ -49,6 +49,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QProcess>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QTimer>
 #include <QUrl>
@@ -621,6 +622,8 @@ void LayersDock::updateLayerListItem(int index)
     if (!layer || !item)
         return;
 
+    // A presentation update must not trigger visibility edits and rebuild this row.
+    const QSignalBlocker blocker(m_listWidget);
     item->setText(layerDisplayName(layer));
     item->setIcon(pointLayerIcon(layer));
     item->setToolTip(layerToolTip(layer));

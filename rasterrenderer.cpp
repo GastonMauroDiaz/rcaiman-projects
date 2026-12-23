@@ -197,9 +197,7 @@ template<typename T>
 static void renderRampLines(const RasterData &data,
                             int band,
                             double minVal, double maxVal,
-                            ColorRamp ramp,
-                            StretchMode stretchMode,
-                            double gamma,
+                            const RasterRenderStyle &style,
                             QImage &image)
 {
     const T *ptr = data.bandPointer<T>(band);
@@ -207,6 +205,10 @@ static void renderRampLines(const RasterData &data,
         return;
 
     const double range = maxVal - minVal;
+    const ColorRamp ramp = style.colorRamp;
+    const QRgb below = qPremultiply(style.belowRangeColor.rgba());
+    const QRgb within = qPremultiply(style.withinRangeColor.rgba());
+    const QRgb above = qPremultiply(style.aboveRangeColor.rgba());
     uchar *bits = image.bits();
     const int bytesPerLine = image.bytesPerLine();
 
@@ -215,6 +217,12 @@ static void renderRampLines(const RasterData &data,
         for (int x = 0; x < data.width(); ++x) {
             const qsizetype idx = static_cast<qsizetype>(y) * data.width() + x;
             const double rawValue = static_cast<double>(ptr[idx]);
+            if (ramp == ColorRamp::ThreeColors) {
+                line[x] = !std::isfinite(rawValue) ? 0
+                    : rawValue < minVal ? below
+                    : rawValue > maxVal ? above : within;
+                continue;
+            }
             if (ramp == ColorRamp::Categorical) {
                 line[x] = categoricalColor(rawValue);
                 continue;
@@ -222,8 +230,8 @@ static void renderRampLines(const RasterData &data,
 
             double v = range == 0.0 ? 0.0 : (rawValue - minVal) / range;
             v = std::clamp(v, 0.0, 1.0);
-            if (stretchMode == StretchMode::Gamma)
-                v = std::pow(v, 1.0 / std::clamp(gamma, 1.0, 4.0));
+            if (style.stretchMode == StretchMode::Gamma)
+                v = std::pow(v, 1.0 / std::clamp(style.gamma, 1.0, 4.0));
             line[x] = colorFromRamp(v, ramp);
         }
     }
@@ -355,25 +363,25 @@ QImage RasterRenderer::render(const RasterData &data, const RasterRenderStyle &s
 
     switch (data.dataType()) {
     case RasterData::DataType::UInt8:
-        renderRampLines<uint8_t>(data, band, minVal, maxVal, style.colorRamp, style.stretchMode, style.gamma, image);
+        renderRampLines<uint8_t>(data, band, minVal, maxVal, style, image);
         break;
     case RasterData::DataType::UInt16:
-        renderRampLines<uint16_t>(data, band, minVal, maxVal, style.colorRamp, style.stretchMode, style.gamma, image);
+        renderRampLines<uint16_t>(data, band, minVal, maxVal, style, image);
         break;
     case RasterData::DataType::Int16:
-        renderRampLines<int16_t>(data, band, minVal, maxVal, style.colorRamp, style.stretchMode, style.gamma, image);
+        renderRampLines<int16_t>(data, band, minVal, maxVal, style, image);
         break;
     case RasterData::DataType::UInt32:
-        renderRampLines<uint32_t>(data, band, minVal, maxVal, style.colorRamp, style.stretchMode, style.gamma, image);
+        renderRampLines<uint32_t>(data, band, minVal, maxVal, style, image);
         break;
     case RasterData::DataType::Int32:
-        renderRampLines<int32_t>(data, band, minVal, maxVal, style.colorRamp, style.stretchMode, style.gamma, image);
+        renderRampLines<int32_t>(data, band, minVal, maxVal, style, image);
         break;
     case RasterData::DataType::Float32:
-        renderRampLines<float>(data, band, minVal, maxVal, style.colorRamp, style.stretchMode, style.gamma, image);
+        renderRampLines<float>(data, band, minVal, maxVal, style, image);
         break;
     case RasterData::DataType::Float64:
-        renderRampLines<double>(data, band, minVal, maxVal, style.colorRamp, style.stretchMode, style.gamma, image);
+        renderRampLines<double>(data, band, minVal, maxVal, style, image);
         break;
     default:
         break;
@@ -579,7 +587,8 @@ void RasterRenderer::computeRenderRange(const RasterData &data, int band,
             outMin = 0.0;
         if (!std::isfinite(outMax))
             outMax = outMin + 1.0;
-        if (outMax <= outMin)
+        if (outMax < outMin
+            || (outMax == outMin && style.colorRamp != ColorRamp::ThreeColors))
             outMax = outMin + 1.0;
         return;
     }

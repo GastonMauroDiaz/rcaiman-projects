@@ -61,6 +61,7 @@ QString rampName(ColorRamp ramp)
     case ColorRamp::GreenMagenta: return "green_magenta";
     case ColorRamp::Rainbow: return "rainbow";
     case ColorRamp::Categorical: return "categorical";
+    case ColorRamp::ThreeColors: return "three_colors";
     default: return "gray";
     }
 }
@@ -71,6 +72,7 @@ ColorRamp parseRamp(const QString &value)
     if (value == "green_magenta") return ColorRamp::GreenMagenta;
     if (value == "rainbow") return ColorRamp::Rainbow;
     if (value == "categorical") return ColorRamp::Categorical;
+    if (value == "three_colors") return ColorRamp::ThreeColors;
     return ColorRamp::Gray;
 }
 
@@ -170,6 +172,18 @@ CollectionStyleData CollectionStyleFile::load(
             data.imageStyle.render.blueBand = qMax(0, value.toInt() - 1);
         } else if (key == "ramp") {
             data.imageStyle.render.colorRamp = parseRamp(value);
+        } else if (key == "below_range_color") {
+            const QColor color(value);
+            if (color.isValid())
+                data.imageStyle.render.belowRangeColor = color;
+        } else if (key == "within_range_color") {
+            const QColor color(value);
+            if (color.isValid())
+                data.imageStyle.render.withinRangeColor = color;
+        } else if (key == "above_range_color") {
+            const QColor color(value);
+            if (color.isValid())
+                data.imageStyle.render.aboveRangeColor = color;
         } else if (key == "stretch") {
             data.imageStyle.render.stretchMode = parseStretch(value);
         } else if (key == "gamma") {
@@ -230,6 +244,9 @@ bool CollectionStyleFile::save(const QString &collectionDirectory,
         stream << "  green_band: " << render.greenBand + 1 << "\n";
         stream << "  blue_band: " << render.blueBand + 1 << "\n";
         stream << "  ramp: " << rampName(render.colorRamp) << "\n";
+        stream << "  below_range_color: " << render.belowRangeColor.name(QColor::HexArgb) << "\n";
+        stream << "  within_range_color: " << render.withinRangeColor.name(QColor::HexArgb) << "\n";
+        stream << "  above_range_color: " << render.aboveRangeColor.name(QColor::HexArgb) << "\n";
         stream << "  stretch: " << stretchName(render.stretchMode) << "\n";
         stream << "  gamma: " << render.gamma << "\n";
         stream << "  tail_trim: "
@@ -241,6 +258,7 @@ bool CollectionStyleFile::save(const QString &collectionDirectory,
         stream << "  trim_percent: " << render.trimPercent << "\n";
         stream << "  manual_range_enabled: "
                << (render.manualRangeEnabled ? "true" : "false") << "\n";
+        stream.setRealNumberPrecision(17);
         stream << "  manual_min: " << render.manualMin << "\n";
         stream << "  manual_max: " << render.manualMax << "\n";
     } else {

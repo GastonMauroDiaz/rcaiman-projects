@@ -21,6 +21,7 @@
 
 #include "mainwindow.h"
 #include "apptheme.h"
+#include "inputdiagnostics.h"
 
 #include <QApplication>
 #include <QLocale>
@@ -30,19 +31,19 @@ int main(int argc, char *argv[])
 {
     QCoreApplication::setOrganizationName("rcaiman");
     QCoreApplication::setApplicationName("rcaiman_projects");
-    QApplication a(argc, argv);
-    AppTheme::applyLight(a);
+    auto application = InputDiagnostics::createApplication(argc, argv);
+    AppTheme::applyLight(*application);
 
     QTranslator translator;
     const QStringList uiLanguages = QLocale::system().uiLanguages();
     for (const QString &locale : uiLanguages) {
         const QString baseName = "rcaiman_projects_" + QLocale(locale).name();
         if (translator.load(":/i18n/" + baseName)) {
-            a.installTranslator(&translator);
+            application->installTranslator(&translator);
             break;
         }
     }
     MainWindow w;
     w.show();
-    return QApplication::exec();
+    return application->exec();
 }

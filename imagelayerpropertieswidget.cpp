@@ -21,6 +21,7 @@
 
 #include "imagelayerpropertieswidget.h"
 #include "imagelayer.h"
+#include "intervalcolordialog.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -28,6 +29,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QSlider>
+#include <QPushButton>
 #include <QSpinBox>
 
 #include <cmath>
@@ -73,19 +75,38 @@ ImageLayerPropertiesWidget::ImageLayerPropertiesWidget(QWidget *parent)
     layout->addRow("Blend:", m_blendCombo);
 
     m_modeCombo = new QComboBox(this);
+    m_modeCombo->setObjectName("ImageRenderMode");
     m_modeCombo->addItem("Single band", static_cast<int>(RasterRenderMode::SingleBand));
     m_modeCombo->addItem("RGB", static_cast<int>(RasterRenderMode::Rgb));
     layout->addRow("Mode:", m_modeCombo);
 
     m_rampCombo = new QComboBox(this);
+    m_rampCombo->setObjectName("ImageColorRamp");
     m_rampCombo->addItem("Gray", static_cast<int>(ColorRamp::Gray));
     m_rampCombo->addItem("Red-Blue", static_cast<int>(ColorRamp::RedBlue));
     m_rampCombo->addItem("Green-Magenta", static_cast<int>(ColorRamp::GreenMagenta));
     m_rampCombo->addItem("Rainbow", static_cast<int>(ColorRamp::Rainbow));
     m_rampCombo->addItem("Categorical (random)", static_cast<int>(ColorRamp::Categorical));
+    m_rampCombo->addItem("Three colors", static_cast<int>(ColorRamp::ThreeColors));
     layout->addRow("Ramp:", m_rampCombo);
 
+    m_threeColorsWidget = new QWidget(this);
+    auto *colorsLayout = new QHBoxLayout(m_threeColorsWidget);
+    colorsLayout->setContentsMargins(0, 0, 0, 0);
+    const char *colorNames[] = {"BelowRangeColor", "WithinRangeColor", "AboveRangeColor"};
+    for (int i = 0; i < 3; ++i) {
+        auto *button = new QPushButton(m_threeColorsWidget);
+        button->setObjectName(colorNames[i]);
+        button->setFixedSize(28, 20);
+        m_threeColorButtons[i] = button;
+        colorsLayout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, i]() { chooseThreeColor(i); });
+    }
+    colorsLayout->addStretch(1);
+    layout->addRow("Colors:", m_threeColorsWidget);
+
     m_stretchCombo = new QComboBox(this);
+    m_stretchCombo->setObjectName("ImageStretchMode");
     m_stretchCombo->addItem("Linear", static_cast<int>(StretchMode::Linear));
     m_stretchCombo->addItem("Gamma", static_cast<int>(StretchMode::Gamma));
     layout->addRow("Stretch:", m_stretchCombo);
@@ -140,15 +161,18 @@ ImageLayerPropertiesWidget::ImageLayerPropertiesWidget(QWidget *parent)
     layout->addRow("Trim value:", m_trimPercentSpin);
 
     m_manualRangeCheck = new QCheckBox(this);
+    m_manualRangeCheck->setObjectName("ImageManualRange");
     layout->addRow("Manual range:", m_manualRangeCheck);
 
     m_manualMinSpin = new QDoubleSpinBox(this);
+    m_manualMinSpin->setObjectName("ImageManualMin");
     m_manualMinSpin->setRange(-1.0e12, 1.0e12);
     m_manualMinSpin->setDecimals(6);
     m_manualMinSpin->setSingleStep(1.0);
     layout->addRow("Min:", m_manualMinSpin);
 
     m_manualMaxSpin = new QDoubleSpinBox(this);
+    m_manualMaxSpin->setObjectName("ImageManualMax");
     m_manualMaxSpin->setRange(-1.0e12, 1.0e12);
     m_manualMaxSpin->setDecimals(6);
     m_manualMaxSpin->setSingleStep(1.0);
@@ -356,8 +380,46 @@ void ImageLayerPropertiesWidget::updateFromLayer()
         updateBandSpinTexts();
     }
 
+    updateColorSwatches();
     updateControlVisibility();
     m_updating = false;
+}
+
+void ImageLayerPropertiesWidget::chooseThreeColor(int index)
+{
+    if (!m_layer || m_updating || index < 0 || index > 2)
+        return;
+
+    const QPointer<ImageLayer> layer = m_layer;
+    const auto &render = layer->style().render;
+    const QColor current = index == 0 ? render.belowRangeColor
+        : index == 1 ? render.withinRangeColor : render.aboveRangeColor;
+    const QColor chosen = IntervalColorDialog::getColor(current, this);
+    if (!chosen.isValid() || !layer || m_layer != layer)
+        return;
+
+    RasterRenderStyle next = layer->style().render;
+    if (index == 0)
+        next.belowRangeColor = chosen;
+    else if (index == 1)
+        next.withinRangeColor = chosen;
+    else
+        next.aboveRangeColor = chosen;
+    layer->setRenderStyle(next);
+}
+
+void ImageLayerPropertiesWidget::updateColorSwatches()
+{
+    if (!m_layer)
+        return;
+    const auto &render = m_layer->style().render;
+    const QColor colors[] = {render.belowRangeColor, render.withinRangeColor,
+                             render.aboveRangeColor};
+    const char *names[] = {"Below Min", "Min to Max (inclusive)", "Above Max"};
+    for (int i = 0; i < 3; ++i) {
+        IntervalColorDialog::updateSwatch(m_threeColorButtons[i], colors[i],
+                                          QLatin1String(names[i]));
+    }
 }
 
 void ImageLayerPropertiesWidget::updateControlVisibility()
@@ -365,6 +427,8 @@ void ImageLayerPropertiesWidget::updateControlVisibility()
     const bool rgbMode = m_layer && m_layer->style().render.mode == RasterRenderMode::Rgb;
     const bool categoricalRamp = !rgbMode && m_layer
         && m_layer->style().render.colorRamp == ColorRamp::Categorical;
+    const bool threeColors = !rgbMode && m_layer
+        && m_layer->style().render.colorRamp == ColorRamp::ThreeColors;
     const bool gammaMode = m_layer && m_layer->style().render.stretchMode == StretchMode::Gamma;
     const bool manualRangeEnabled =
         m_layer && m_layer->style().render.manualRangeEnabled;
@@ -386,13 +450,15 @@ void ImageLayerPropertiesWidget::updateControlVisibility()
     };
 
     setFieldVisible(m_rampCombo, !rgbMode);
+    setFieldVisible(m_threeColorsWidget, threeColors);
     setFieldVisible(m_bandSpin, !rgbMode);
     setFieldVisible(m_redBandSpin, rgbMode);
     setFieldVisible(m_greenBandSpin, rgbMode);
     setFieldVisible(m_blueBandSpin, rgbMode);
     setFieldVisible(m_stretchCombo, !categoricalRamp);
-    setFieldVisible(m_gammaSlider, !categoricalRamp && gammaMode);
-    setFieldVisible(m_gammaSpin, !categoricalRamp && gammaMode);
+    m_stretchCombo->setEnabled(!threeColors);
+    setFieldVisible(m_gammaSlider, !categoricalRamp && !threeColors && gammaMode);
+    setFieldVisible(m_gammaSpin, !categoricalRamp && !threeColors && gammaMode);
     setFieldVisible(m_tailTrimWidget, !categoricalRamp);
     setFieldVisible(m_trimPercentSlider, !categoricalRamp);
     setFieldVisible(m_trimPercentSpin, !categoricalRamp);

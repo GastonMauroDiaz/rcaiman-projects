@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "navigatorwindow.h"
+#include "inputdiagnostics.h"
 #include "imagelayer.h"
 #include "imageviewer.h"
 #include "layermanager.h"
@@ -26,6 +27,7 @@ NavigatorWindow::NavigatorWindow(QWidget *parent)
     setAttribute(Qt::WA_ShowWithoutActivating);
     setFocusPolicy(Qt::NoFocus);
     setMouseTracking(true);
+    InputDiagnostics::watch(this, InputDiagnostics::Surface::Navigator);
     setMinimumSize(160, 140);
     resize(320, 280);
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this,
@@ -299,6 +301,7 @@ bool NavigatorWindow::footprintContains(const QPointF &position) const
 
 void NavigatorWindow::updateInteractionCursor()
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::NavigatorCursor);
     const int handle = m_dragMode == DragMode::Resize ? m_resizeHandle : resizeHandleAt(m_mousePosition);
     if (m_dragMode == DragMode::Pan)
         setCursor(Qt::ClosedHandCursor);
@@ -322,6 +325,8 @@ void NavigatorWindow::dragTo(const QPointF &position)
     const QRectF target = imageRect();
     if (target.isEmpty() || (position == m_dragOrigin && !m_dragMoved))
         return;
+    const InputDiagnostics::Scope timing(m_dragMode == DragMode::Resize
+        ? InputDiagnostics::Section::NavigatorZoom : InputDiagnostics::Section::NavigatorPan);
     m_dragMoved = true;
     const QPointF delta = position - m_dragOrigin;
     const QScopedValueRollback<bool> guard(m_applyingViewChange, true);
@@ -349,6 +354,7 @@ void NavigatorWindow::dragTo(const QPointF &position)
 
 void NavigatorWindow::paintEvent(QPaintEvent *)
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::NavigatorPaint);
     QPainter painter(this);
     painter.fillRect(rect(), palette().brush(QPalette::Window));
     if (m_thumbnail.isNull() || m_imageSize.isEmpty()) {
@@ -446,6 +452,7 @@ void NavigatorWindow::mousePressEvent(QMouseEvent *event)
 
 void NavigatorWindow::mouseMoveEvent(QMouseEvent *event)
 {
+    const InputDiagnostics::Scope timing(InputDiagnostics::Section::NavigatorMove);
     m_mousePosition = event->position();
     if (m_dragMode != DragMode::None && !event->buttons().testFlag(Qt::LeftButton))
         stopDrag();

@@ -49,6 +49,7 @@ set(CMAKE_AUTORCC ON)
 qt_add_executable(rcaiman_projects
     WIN32 MACOSX_BUNDLE
     main.cpp
+    inputdiagnostics.h inputdiagnostics.cpp
     apptheme.h apptheme.cpp
     apppreferences.h apppreferences.cpp
     mainwindow.cpp
@@ -66,6 +67,7 @@ qt_add_executable(rcaiman_projects
     layermanager.h layermanager.cpp
     layersdock.h layersdock.cpp
     imagelayerpropertieswidget.h imagelayerpropertieswidget.cpp
+    intervalcolordialog.h intervalcolordialog.cpp
     pointcollection.h pointcollection.cpp
     pointcsvcreationdialog.h pointcsvcreationdialog.cpp
     pointgridcreationdialog.h pointgridcreationdialog.cpp
@@ -269,6 +271,7 @@ if(BUILD_TESTING)
 
     add_executable(imageviewer_measurement_tests
         tests/imageviewer_measurement_tests.cpp
+        inputdiagnostics.h inputdiagnostics.cpp
         navigatorwindow.h navigatorwindow.cpp
         comparisonwindow.h comparisonwindow.cpp
         pointattributetablemodel.h pointattributetablemodel.cpp
@@ -298,6 +301,19 @@ if(BUILD_TESTING)
         TIMEOUT 30
     )
 
+    add_executable(inputdiagnostics_tests
+        tests/inputdiagnostics_tests.cpp
+        inputdiagnostics.h inputdiagnostics.cpp
+    )
+    target_include_directories(inputdiagnostics_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(inputdiagnostics_tests PRIVATE Qt::Widgets)
+    add_test(NAME inputdiagnostics_disabled_tests COMMAND inputdiagnostics_tests --input-diagnostics-not-enabled)
+    add_test(NAME inputdiagnostics_enabled_tests COMMAND inputdiagnostics_tests --input-diagnostics)
+    set_tests_properties(inputdiagnostics_disabled_tests inputdiagnostics_enabled_tests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 15
+    )
+
     add_executable(apptheme_tests
         apptheme_tests.cpp
         apptheme.h apptheme.cpp
@@ -309,6 +325,23 @@ if(BUILD_TESTING)
         metadataregistry_tests.cpp
         collectiongraph_tests.cpp
         tests/collectionvalidationdialog_tests.cpp
+        tests/layersdock_tests.cpp
+        tests/threecolors_tests.cpp
+        collectionstyledialog.h collectionstyledialog.cpp
+        histogramdock.h histogramdock.cpp
+        layersdock.h layersdock.cpp
+        layerpropertieswidget.h layerpropertieswidget.cpp
+        imagelayerpropertieswidget.h imagelayerpropertieswidget.cpp
+        intervalcolordialog.h intervalcolordialog.cpp
+        pointlayerpropertieswidget.h pointlayerpropertieswidget.cpp
+        imagelayer.h imagelayer.cpp
+        layer.h layer.cpp
+        layermanager.h layermanager.cpp
+        pointlayer.h pointlayer.cpp
+        pointitem.h pointitem.cpp
+        pointcollection.h pointcollection.cpp
+        apppreferences.h apppreferences.cpp
+        rasterrenderer.h rasterrenderer.cpp
         collectionvalidationdialog.h collectionvalidationdialog.cpp
         collectiongraphdialog.h collectiongraphdialog.cpp
         collectionappearance.h collectionappearance.cpp
@@ -343,6 +376,16 @@ if(BUILD_TESTING)
     add_test(NAME metadataregistry_tests COMMAND metadataregistry_tests)
     add_test(NAME collectiongraph_tests COMMAND metadataregistry_tests --collection-graph)
     add_test(NAME collectionvalidationdialog_tests COMMAND metadataregistry_tests --collection-validation)
+    add_test(NAME layersdock_tests COMMAND metadataregistry_tests --layers-dock)
+    add_test(NAME threecolors_tests COMMAND metadataregistry_tests --three-colors)
+    set_tests_properties(threecolors_tests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30
+    )
+    set_tests_properties(layersdock_tests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 30
+    )
     set_tests_properties(collectionvalidationdialog_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 60
@@ -395,7 +438,8 @@ if(BUILD_TESTING)
         list(APPEND POINT_TESTS pointcollection_r_roundtrip_tests)
     endif()
     if(WIN32)
-        set_tests_properties(imageviewer_measurement_tests thirdpartylicenses_tests PROPERTIES
+        set_tests_properties(imageviewer_measurement_tests thirdpartylicenses_tests
+            inputdiagnostics_disabled_tests inputdiagnostics_enabled_tests PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=${Qt6_DIR}/../../../plugins/platforms"
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin;PATH=path_list_prepend:C:/msys64/mingw64/bin"
@@ -404,7 +448,7 @@ if(BUILD_TESTING)
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin"
         )
-        set_tests_properties(metadataregistry_tests collectionvalidationdialog_tests PROPERTIES
+        set_tests_properties(metadataregistry_tests collectionvalidationdialog_tests layersdock_tests threecolors_tests PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${Qt6_DIR}/../../../bin;PATH=path_list_prepend:C:/Qt/Tools/mingw1310_64/bin;PATH=path_list_prepend:C:/msys64/mingw64/bin"
         )

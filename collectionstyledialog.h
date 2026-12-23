@@ -52,6 +52,8 @@ private:
     void resetStyle();
     void choosePointColor();
     void updateColorButton();
+    void chooseThreeColor(int index);
+    void updateThreeColorButtons();
     void updateImageVisibility();
     QStringList pointLabelFields() const;
 
@@ -68,6 +70,8 @@ private:
     QComboBox *m_blend = nullptr;
     QComboBox *m_mode = nullptr;
     QComboBox *m_ramp = nullptr;
+    QWidget *m_threeColorsWidget = nullptr;
+    QPushButton *m_threeColorButtons[3] = {};
     QComboBox *m_stretch = nullptr;
     QDoubleSpinBox *m_gamma = nullptr;
     QSpinBox *m_band = nullptr;
@@ -78,6 +82,9 @@ private:
     QCheckBox *m_trimLeft = nullptr;
     QCheckBox *m_trimRight = nullptr;
     QDoubleSpinBox *m_trim = nullptr;
+    QCheckBox *m_manualRange = nullptr;
+    QDoubleSpinBox *m_manualMin = nullptr;
+    QDoubleSpinBox *m_manualMax = nullptr;
 };
 
 #endif // COLLECTIONSTYLEDIALOG_H

@@ -30,7 +30,8 @@ enum class ColorRamp {
     RedBlue,
     GreenMagenta,
     Rainbow,
-    Categorical
+    Categorical,
+    ThreeColors
 };
 
 enum class RasterRenderMode {
@@ -76,6 +77,9 @@ struct RasterRenderStyle
     bool manualRangeEnabled = false;
     double manualMin = 0.0;
     double manualMax = 1.0;
+    QColor belowRangeColor = QColor(0x00, 0x72, 0xb2);
+    QColor withinRangeColor = QColor(0xd9, 0xd9, 0xd9);
+    QColor aboveRangeColor = QColor(0xe6, 0x9f, 0x00);
     double gamma = 2.2;
     int band = 0;
     int redBand = 0;

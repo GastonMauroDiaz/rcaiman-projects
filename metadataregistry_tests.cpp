@@ -255,6 +255,8 @@ bool testRegistrySnapshots()
 
 int runCollectionGraphTests(int argc, char *argv[]);
 int runCollectionValidationDialogTests(int argc, char *argv[]);
+int runLayersDockTests(int argc, char *argv[]);
+int runThreeColorsTests(int argc, char *argv[]);
 
 int main(int argc, char *argv[])
 {
@@ -262,6 +264,10 @@ int main(int argc, char *argv[])
         return runCollectionGraphTests(argc, argv);
     if (argc == 2 && QByteArray(argv[1]) == "--collection-validation")
         return runCollectionValidationDialogTests(argc, argv);
+    if (argc == 2 && QByteArray(argv[1]) == "--layers-dock")
+        return runLayersDockTests(argc, argv);
+    if (argc >= 2 && QByteArray(argv[1]) == "--three-colors")
+        return runThreeColorsTests(argc, argv);
     QCoreApplication application(argc, argv);
     if (!testCollectionAutoloadResolver()) {
         qCritical() << "Autoload must discover new matching artifacts using the original frame and priorities.";

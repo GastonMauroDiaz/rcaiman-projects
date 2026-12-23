@@ -21,6 +21,7 @@
 
 #include "collectionstyledialog.h"
 #include "pointcollection.h"
+#include "intervalcolordialog.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -126,12 +127,30 @@ QWidget *CollectionStyleDialog::createImageEditor()
     form->addRow("Mode:", m_mode);
 
     m_ramp = new QComboBox(widget);
+    m_ramp->setObjectName("CollectionColorRamp");
     m_ramp->addItem("Gray", static_cast<int>(ColorRamp::Gray));
     m_ramp->addItem("Red-Blue", static_cast<int>(ColorRamp::RedBlue));
     m_ramp->addItem("Green-Magenta", static_cast<int>(ColorRamp::GreenMagenta));
     m_ramp->addItem("Rainbow", static_cast<int>(ColorRamp::Rainbow));
     m_ramp->addItem("Categorical", static_cast<int>(ColorRamp::Categorical));
+    m_ramp->addItem("Three colors", static_cast<int>(ColorRamp::ThreeColors));
     form->addRow("Ramp:", m_ramp);
+
+    m_threeColorsWidget = new QWidget(widget);
+    auto *colorsLayout = new QHBoxLayout(m_threeColorsWidget);
+    colorsLayout->setContentsMargins(0, 0, 0, 0);
+    const char *names[] = {"CollectionBelowRangeColor", "CollectionWithinRangeColor",
+                           "CollectionAboveRangeColor"};
+    for (int i = 0; i < 3; ++i) {
+        auto *button = new QPushButton(m_threeColorsWidget);
+        button->setObjectName(names[i]);
+        button->setFixedSize(28, 20);
+        m_threeColorButtons[i] = button;
+        colorsLayout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, i]() { chooseThreeColor(i); });
+    }
+    colorsLayout->addStretch(1);
+    form->addRow("Colors:", m_threeColorsWidget);
 
     m_stretch = new QComboBox(widget);
     m_stretch->addItem("Linear", static_cast<int>(StretchMode::Linear));
@@ -174,6 +193,21 @@ QWidget *CollectionStyleDialog::createImageEditor()
     m_trim->setSuffix(" %");
     form->addRow("Trim value:", m_trim);
 
+    m_manualRange = new QCheckBox(widget);
+    m_manualRange->setObjectName("CollectionManualRange");
+    form->addRow("Manual range:", m_manualRange);
+    m_manualMin = new QDoubleSpinBox(widget);
+    m_manualMax = new QDoubleSpinBox(widget);
+    m_manualMin->setObjectName("CollectionManualMin");
+    m_manualMax->setObjectName("CollectionManualMax");
+    for (auto *spin : {m_manualMin, m_manualMax}) {
+        spin->setRange(-1.0e12, 1.0e12);
+        spin->setDecimals(6);
+        spin->setSingleStep(1.0);
+    }
+    form->addRow("Min:", m_manualMin);
+    form->addRow("Max:", m_manualMax);
+
     connect(m_mode, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &CollectionStyleDialog::updateImageVisibility);
     connect(m_stretch, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -185,6 +219,8 @@ QWidget *CollectionStyleDialog::createImageEditor()
     connect(m_trimLeft, &QCheckBox::toggled,
             this, &CollectionStyleDialog::updateImageVisibility);
     connect(m_trimRight, &QCheckBox::toggled,
+            this, &CollectionStyleDialog::updateImageVisibility);
+    connect(m_manualRange, &QCheckBox::toggled,
             this, &CollectionStyleDialog::updateImageVisibility);
     return widget;
 }
@@ -244,6 +280,13 @@ void CollectionStyleDialog::loadInitialStyle()
     m_trimLeft->setChecked(style.render.trimLeftTail);
     m_trimRight->setChecked(style.render.trimRightTail);
     m_trim->setValue(style.render.trimPercent);
+    m_manualRange->setChecked(style.render.manualRangeEnabled);
+    m_manualMin->setValue(style.render.manualMin);
+    m_manualMax->setValue(style.render.manualMax);
+    m_threeColorButtons[0]->setProperty("color", style.render.belowRangeColor);
+    m_threeColorButtons[1]->setProperty("color", style.render.withinRangeColor);
+    m_threeColorButtons[2]->setProperty("color", style.render.aboveRangeColor);
+    updateThreeColorButtons();
     updateImageVisibility();
 }
 
@@ -280,6 +323,12 @@ CollectionStyleData CollectionStyleDialog::imageData() const
     render.trimLeftTail = m_trimLeft->isChecked();
     render.trimRightTail = m_trimRight->isChecked();
     render.trimPercent = m_trim->value();
+    render.manualRangeEnabled = m_manualRange->isChecked();
+    render.manualMin = m_manualMin->value();
+    render.manualMax = m_manualMax->value();
+    render.belowRangeColor = m_threeColorButtons[0]->property("color").value<QColor>();
+    render.withinRangeColor = m_threeColorButtons[1]->property("color").value<QColor>();
+    render.aboveRangeColor = m_threeColorButtons[2]->property("color").value<QColor>();
     return data;
 }
 
@@ -337,6 +386,8 @@ void CollectionStyleDialog::updateImageVisibility()
         == static_cast<int>(RasterRenderMode::Rgb);
     const bool categorical = !rgb && m_ramp->currentData().toInt()
         == static_cast<int>(ColorRamp::Categorical);
+    const bool threeColors = !rgb && m_ramp->currentData().toInt()
+        == static_cast<int>(ColorRamp::ThreeColors);
     const bool gamma = m_stretch->currentData().toInt()
         == static_cast<int>(StretchMode::Gamma);
 
@@ -345,14 +396,42 @@ void CollectionStyleDialog::updateImageVisibility()
     m_redBand->setEnabled(rgb);
     m_greenBand->setEnabled(rgb);
     m_blueBand->setEnabled(rgb);
-    m_stretch->setEnabled(!categorical);
-    m_gamma->setEnabled(!categorical && gamma);
-    m_tailTrim->setEnabled(!categorical);
-    const bool trimEnabled = !categorical && m_tailTrim->isChecked();
+    m_threeColorsWidget->setVisible(threeColors);
+    if (auto *form = qobject_cast<QFormLayout*>(m_threeColorsWidget->parentWidget()->layout()))
+        form->labelForField(m_threeColorsWidget)->setVisible(threeColors);
+    m_stretch->setEnabled(!categorical && !threeColors);
+    m_gamma->setEnabled(!categorical && !threeColors && gamma);
+    m_manualRange->setEnabled(!categorical);
+    const bool manual = m_manualRange->isChecked();
+    m_manualMin->setEnabled(!categorical && manual);
+    m_manualMax->setEnabled(!categorical && manual);
+    m_tailTrim->setEnabled(!categorical && !manual);
+    const bool trimEnabled = !categorical && !manual && m_tailTrim->isChecked();
     m_trimLeft->setEnabled(trimEnabled);
     m_trimRight->setEnabled(trimEnabled);
     m_trim->setEnabled(trimEnabled
                        && (m_trimLeft->isChecked() || m_trimRight->isChecked()));
+}
+
+void CollectionStyleDialog::chooseThreeColor(int index)
+{
+    auto *button = m_threeColorButtons[index];
+    const QColor color = IntervalColorDialog::getColor(
+        button->property("color").value<QColor>(), this);
+    if (color.isValid()) {
+        button->setProperty("color", color);
+        updateThreeColorButtons();
+    }
+}
+
+void CollectionStyleDialog::updateThreeColorButtons()
+{
+    const char *names[] = {"Below Min", "Min to Max (inclusive)", "Above Max"};
+    for (int i = 0; i < 3; ++i) {
+        auto *button = m_threeColorButtons[i];
+        IntervalColorDialog::updateSwatch(button, button->property("color").value<QColor>(),
+                                          QLatin1String(names[i]));
+    }
 }
 
 QStringList CollectionStyleDialog::pointLabelFields() const

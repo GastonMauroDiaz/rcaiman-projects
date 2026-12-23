@@ -31,6 +31,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QSpinBox;
 class QSlider;
+class QPushButton;
 class QWidget;
 
 class ImageLayerPropertiesWidget : public QWidget
@@ -48,10 +49,14 @@ private:
     void automaticRenderRange(double *minValue, double *maxValue) const;
     void updateBandSpinTexts();
     void updateBandSpinText(QSpinBox *spin, int band) const;
+    void chooseThreeColor(int index);
+    void updateColorSwatches();
 
     QPointer<ImageLayer> m_layer;
     QComboBox *m_modeCombo = nullptr;
     QComboBox *m_rampCombo = nullptr;
+    QWidget *m_threeColorsWidget = nullptr;
+    QPushButton *m_threeColorButtons[3] = {};
     QComboBox *m_stretchCombo = nullptr;
     QSpinBox *m_bandSpin = nullptr;
     QSpinBox *m_redBandSpin = nullptr;
